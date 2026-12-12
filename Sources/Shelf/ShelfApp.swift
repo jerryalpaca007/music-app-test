@@ -1,0 +1,186 @@
+import SwiftUI
+import AppKit
+
+struct ShelfApp: App {
+    @StateObject private var library = Library()
+    @StateObject private var player = Player()
+    @StateObject private var artwork = Artwork.shared
+    @StateObject private var online = OnlineArt.shared
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environmentObject(library).environmentObject(player)
+                .environmentObject(artwork).environmentObject(online).environmentObject(player.clock)
+                .frame(minWidth: 1120, minHeight: 720)
+                .onAppear {
+                    Snapshot.runIfRequested(library: library, player: player)
+                }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1280, height: 800)
+
+        MenuBarExtra {
+            MiniPlayerView()
+                .environmentObject(library).environmentObject(player).environmentObject(artwork).environmentObject(player.clock)
+        } label: {
+            Image(systemName: player.isPlaying ? "opticaldisc.fill" : "opticaldisc")
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
+enum Section: String, CaseIterable, Identifiable {
+    case albums = "Albums", artists = "Artists", genres = "Genres", tracks = "Tracks", settings = "Settings"
+    static let pages: [Section] = [.albums, .artists, .genres, .tracks]
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .albums: return "opticaldisc"
+        case .artists: return "music.mic"
+        case .genres: return "slider.vertical.3"
+        case .tracks: return "waveform"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+struct RootView: View {
+    @EnvironmentObject var player: Player
+    @State private var section: Section = Section(rawValue: ProcessInfo.processInfo.environment["SHELF_SECTION"] ?? "") ?? .albums
+    @State private var showPlayer = false
+
+    var body: some View {
+        ZStack {
+            Theme.bg.ignoresSafeArea()
+            HStack(spacing: 0) {
+                Sidebar(section: $section).zIndex(2)
+                VStack(spacing: 0) {
+                    GeometryReader { g in
+                        Group {
+                            switch section {
+                            case .albums: AlbumsView()
+                            case .artists: ArtistsView()
+                            case .genres: GenresView()
+                            case .tracks: TracksView()
+                            case .settings: SettingsView()
+                            }
+                        }
+                        .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
+                        .clipped()
+                        .contentShape(Rectangle())
+                    }
+                    PlayerBar(open: { withAnimation(.easeInOut(duration: 0.35)) { showPlayer = true } }).zIndex(2)
+                }
+            }
+            .opacity(showPlayer ? 0 : 1)
+            .disabled(showPlayer)
+            .allowsHitTesting(!showPlayer)
+            if showPlayer {
+                NowPlayingView(close: { withAnimation(.easeInOut(duration: 0.35)) { showPlayer = false } })
+                .transition(.opacity)
+                .zIndex(10)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .tint(Theme.accent)
+        .ignoresSafeArea()
+        .onReceive(NotificationCenter.default.publisher(for: .openNowPlaying)) { _ in showPlayer = true }
+    }
+}
+extension Notification.Name { static let openNowPlaying = Notification.Name("openNowPlaying") }
+
+struct Sidebar: View {
+    @Binding var section: Section
+    @EnvironmentObject var library: Library
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer().frame(height: 64)
+            ForEach(Section.pages) { s in
+                Button { section = s } label: {
+                    VStack(spacing: 7) {
+                        Image(systemName: s.icon).font(.system(size: 20, weight: section == s ? .bold : .regular))
+                        Text(s.rawValue).font(.system(size: 9, weight: section == s ? .bold : .medium)).tracking(1.5).textCase(.uppercase)
+                    }
+                    .frame(width: 84).padding(.vertical, 16)
+                    .foregroundStyle(section == s ? Color.white : Color.white.opacity(0.55))
+                    .background(section == s ? Color.white.opacity(0.04) : Color.clear)
+                    .overlay(alignment: .leading) { if section == s { Rectangle().fill(Theme.accent).frame(width: 2) } }
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+            Spacer()
+            if library.scanning {
+                Text("\(library.scanDone)/\(library.scanTotal)").font(.system(size: 9, design: .monospaced)).foregroundStyle(Theme.dim).padding(.bottom, 6)
+            }
+            Button { section = .settings } label: {
+                Image(systemName: section == .settings ? "gearshape.fill" : "gearshape").font(.system(size: 18))
+                    .foregroundStyle(section == .settings ? Color.white : Theme.dim)
+                    .frame(width: 84, height: 52)
+                    .overlay(alignment: .leading) { if section == .settings { Rectangle().fill(Theme.accent).frame(width: 2) } }
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain).padding(.bottom, 10).help("Settings")
+        }
+        .frame(width: 84)
+        .background(Color(red: 0.05, green: 0.05, blue: 0.05))
+        .overlay(alignment: .trailing) { Rectangle().fill(Theme.hair).frame(width: 1) }
+        .contentShape(Rectangle())
+    }
+}
+
+struct PlayerBar: View {
+    @EnvironmentObject var player: Player
+    var open: () -> Void
+    var body: some View {
+        HStack(spacing: 20) {
+            Button(action: open) {
+                HStack(spacing: 14) {
+                    Group {
+                        if let t = player.current { Cover(id: t.albumID, path: t.path) } else { Color.white.opacity(0.08) }
+                    }.frame(width: 46, height: 46).clipped()
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(player.current?.title ?? "Nothing playing").font(.system(size: 13, weight: .bold)).lineLimit(1)
+                        Text(player.current.map { $0.artist + " · " + $0.album } ?? "Pick an album").font(.system(size: 11)).foregroundStyle(Theme.dim).lineLimit(1)
+                    }.frame(width: 220, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            VStack(spacing: 4) {
+                HStack(spacing: 14) {
+                    Button { player.previous() } label: { Image(systemName: "backward.fill").frame(width: 34, height: 34).contentShape(Rectangle()) }
+                    Button { player.toggle() } label: {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 14)).foregroundStyle(.black)
+                            .frame(width: 34, height: 34).background(Circle().fill(.white))
+                    }
+                    Button { player.next() } label: { Image(systemName: "forward.fill").frame(width: 34, height: 34).contentShape(Rectangle()) }
+                }.buttonStyle(.plain).font(.system(size: 16))
+                BarTimeline()
+            }.frame(maxWidth: .infinity)
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(player.current?.formatLabel ?? "FLAC").font(.system(size: 10, weight: .medium)).tracking(1.4).textCase(.uppercase)
+                    .padding(.horizontal, 8).padding(.vertical, 4).overlay(Rectangle().stroke(Color.white.opacity(0.3)))
+                if player.current != nil { Text(player.outputLabel).font(.system(size: 9)).foregroundStyle(Theme.dim) }
+            }.frame(width: 110, alignment: .trailing)
+            HStack(spacing: 8) {
+                Image(systemName: "speaker.wave.2").font(.system(size: 12)).foregroundStyle(Theme.dim)
+                Slider(value: Binding(get: { Double(player.volume) }, set: { player.volume = Float($0) }), in: 0...1).frame(width: 84).controlSize(.mini)
+            }
+        }
+        .padding(.horizontal, 28).frame(height: 72)
+        .background(Theme.bar)
+        .overlay(alignment: .top) { Rectangle().fill(Theme.hair).frame(height: 1) }
+    }
+}
+
+struct BarTimeline: View {
+    @EnvironmentObject var player: Player
+    @EnvironmentObject var clock: PlaybackClock
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(Track.fmt(clock.position)).frame(width: 36, alignment: .trailing)
+            Scrubber(value: player.progress) { player.seek(to: $0 * player.duration) }
+            Text(Track.fmt(player.duration)).frame(width: 36, alignment: .leading)
+        }.font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.dim).frame(maxWidth: 520)
+    }
+}
