@@ -41,8 +41,8 @@ final class StatusMenu: NSObject {
 
     private func open() {
         guard let anchor = item?.button?.window, let content else { return }
-        // Always the widest the player gets; the empty part is clear and lets clicks through.
-        let size = NSSize(width: MiniPlayerView.wide + 2 * MiniPlayerView.margin, height: 320 + 2 * MiniPlayerView.margin)
+        // Room for the record slid right out; the empty part is clear and lets clicks through.
+        let size = NSSize(width: MiniPlayerView.total + 2 * MiniPlayerView.margin, height: MiniPlayerView.side + 2 * MiniPlayerView.margin)
         let panel = Panel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -55,7 +55,7 @@ final class StatusMenu: NSObject {
 
         // the cover sits centred under the disc icon, moved over if the record would leave the screen
         let screen = (anchor.screen ?? NSScreen.main)?.visibleFrame ?? .zero
-        let x = min(max(anchor.frame.midX - MiniPlayerView.margin - 160, screen.minX), screen.maxX - size.width)
+        let x = min(max(anchor.frame.midX - MiniPlayerView.margin - MiniPlayerView.controls - MiniPlayerView.gap - MiniPlayerView.side / 2, screen.minX), screen.maxX - size.width)
         panel.setFrameOrigin(NSPoint(x: x, y: anchor.frame.minY + MiniPlayerView.margin - 6 - size.height))
         panel.makeKeyAndOrderFront(nil)
         self.panel = panel

@@ -175,6 +175,7 @@ final class OnlineArt: ObservableObject {
             try? FileManager.default.removeItem(at: f)
         }
         Listeners.shared.reset()
+        AlbumNotes.shared.reset()
         tick += 1
     }
 
@@ -193,59 +194,95 @@ final class OnlineArt: ObservableObject {
     }
 }
 
-struct LyricLine: Hashable { let time: Double; let text: String }
-
-/// Time-synced lyrics from LRCLIB (artist, title, album and length are sent).
+/// Time-synced lyrics from the source chosen in Settings: lrc.red, LRCLIB or the file itself.
 @MainActor
 final class Lyrics: ObservableObject {
     @Published var lines: [LyricLine] = []
     @Published var plain: String?
+    @Published var credit = ""
     @Published var loading = false
     @Published var unavailable = false
     private var loadedFor: String?
 
+    private static let cacheVersion = 2     // raised when matching changes, so old picks are looked up again
+
     func load(for t: Track) {
-        guard loadedFor != t.path else { return }
-        loadedFor = t.path; lines = []; plain = nil; unavailable = false
-        guard UserDefaults.standard.object(forKey: "onlineLookups") as? Bool ?? true else { unavailable = true; return }
-        let cache = Library.supportDir.appendingPathComponent("lyrics/\(stableKey(t.path)).json")
-        try? FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let d = try? Data(contentsOf: cache), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { apply(j); return }
-        loading = true
-        let path = t.path
-        Task {
-            var json: [String: Any]?
-            var c = URLComponents(string: "https://lrclib.net/api/get")!
-            c.queryItems = [.init(name: "artist_name", value: t.artist), .init(name: "track_name", value: t.title),
-                            .init(name: "album_name", value: t.album), .init(name: "duration", value: String(Int(t.duration.rounded())))]
-            let req = { (u: URL) async -> Data? in
-                var r = URLRequest(url: u); r.setValue("Shelf/1.0 (local music player)", forHTTPHeaderField: "User-Agent"); r.timeoutInterval = 15
-                guard let (d, resp) = try? await URLSession.shared.data(for: r), (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-                return d
-            }
-            if let u = c.url, let d = await req(u) { json = try? JSONSerialization.jsonObject(with: d) as? [String: Any] }
-            if json == nil {
-                var s = URLComponents(string: "https://lrclib.net/api/search")!
-                s.queryItems = [.init(name: "track_name", value: t.title), .init(name: "artist_name", value: t.artist)]
-                if let u = s.url, let d = await req(u), let arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] {
-                    json = arr.first { ($0["syncedLyrics"] as? String)?.isEmpty == false } ?? arr.first
-                }
-            }
-            guard loadedFor == path else { return }
+        let online = UserDefaults.standard.object(forKey: "onlineLookups") as? Bool ?? true
+        let source = LyricsSource.chosen
+        let key = "\(t.path)|\(source.rawValue)|\(online)"
+        guard loadedFor != key else { return }
+        loadedFor = key; lines = []; plain = nil; credit = ""; unavailable = false; loading = true
+        Task { @MainActor in
+            let sheet = await Self.sheet(for: t, source: source, online: online)
+            guard loadedFor == key else { return }
             loading = false
-            if let json, let d = try? JSONSerialization.data(withJSONObject: json) { try? d.write(to: cache); apply(json) } else { unavailable = true }
+            lines = sheet?.lines ?? []; plain = sheet?.plain; credit = sheet?.credit ?? ""
+            unavailable = lines.isEmpty && (plain ?? "").isEmpty
         }
     }
 
-    private func apply(_ j: [String: Any]) {
-        if let s = j["syncedLyrics"] as? String, !s.isEmpty { lines = Lyrics.parse(s) }
-        plain = j["plainLyrics"] as? String
-        unavailable = lines.isEmpty && (plain ?? "").isEmpty
+    private static func sheet(for t: Track, source: LyricsSource, online: Bool) async -> LyricSheet? {
+        let tags = await Scanner.tags(t.path)
+        let folder = Library.supportDir.appendingPathComponent("lyrics")
+        let name = stableKey(t.path)
+        func red() async -> LyricSheet? {
+            await LrcRed.sheet(title: t.title, artist: t.artist, duration: t.duration, isrc: tags["ISRC"],
+                               cache: folder.appendingPathComponent(name + ".lrcred.json"), online: online)
+        }
+        func lib() async -> LyricSheet? {
+            await lrclib(t, isrc: tags["ISRC"], cache: folder.appendingPathComponent(name + ".json"), online: online)
+        }
+        func own() -> LyricSheet? {     // what came inside the file
+            guard let text = tags["LYRICS"] ?? tags["UNSYNCEDLYRICS"], !text.isEmpty else { return nil }
+            return sheet(embedded(text), credit: "Lyrics from the file")
+        }
+        switch source {
+        case .lrcred: return await red()
+        case .lrclib: return await lib()
+        case .file: return own()
+        case .auto:
+            // timed lyrics from any of them beat untimed words from an earlier one
+            let first = await red()
+            if let first, !first.lines.isEmpty { return first }
+            let second = await lib()
+            if let second, !second.lines.isEmpty { return second }
+            let third = own()
+            if let third, !third.lines.isEmpty { return third }
+            return first ?? second ?? third
+        }
     }
 
-    static func parse(_ lrc: String) -> [LyricLine] {
+    private static func lrclib(_ t: Track, isrc: String?, cache: URL, online: Bool) async -> LyricSheet? {
+        let old = (try? Data(contentsOf: cache)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        if let old, old["shelf"] as? Int == cacheVersion { return sheet(old, credit: "Lyrics from LRCLIB") }
+        if online, let found = await LyricsMatch.find(title: t.title, artist: t.artist, album: t.album, duration: t.duration, isrc: isrc) {
+            var json = found.json
+            json["shelf"] = cacheVersion
+            if found.sure, let d = try? JSONSerialization.data(withJSONObject: json) {
+                try? FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? d.write(to: cache)
+            }
+            return sheet(json, credit: "Lyrics from LRCLIB")
+        }
+        return old.flatMap { sheet($0, credit: "Lyrics from LRCLIB") }
+    }
+
+    /// Some taggers write the line breaks of timed lyrics as a bare "n".
+    static func embedded(_ text: String) -> [String: Any] {
+        var s = text
+        if !s.contains("\n") { s = s.replacingOccurrences(of: #"\\?n(?=\[\d+:\d)"#, with: "\n", options: .regularExpression) }
+        return parse(s).isEmpty ? ["plainLyrics": s] : ["syncedLyrics": s]
+    }
+
+    private static func sheet(_ j: [String: Any], credit: String) -> LyricSheet? {
+        var out = LyricSheet(plain: j["plainLyrics"] as? String, credit: credit)
+        if let s = j["syncedLyrics"] as? String, !s.isEmpty { out.lines = parse(s) }
+        return out.lines.isEmpty && (out.plain ?? "").isEmpty ? nil : out
+    }
+
+    nonisolated static func parse(_ lrc: String) -> [LyricLine] {
         var out: [LyricLine] = []
-        for raw in lrc.split(separator: "\n") {
+        for raw in lrc.split(whereSeparator: \.isNewline) {
             var s = Substring(raw); var times: [Double] = []
             while s.hasPrefix("["), let close = s.firstIndex(of: "]") {
                 let tag = s[s.index(after: s.startIndex)..<close].split(separator: ":")

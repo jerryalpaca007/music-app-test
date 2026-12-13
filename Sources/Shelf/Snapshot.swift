@@ -77,6 +77,13 @@ enum Snapshot {
                 case "play":
                     let a = library.albums.first { $0.tracks.count > 3 } ?? library.albums[0]
                     player.play(a.tracks, at: 1)
+                case "repeat": player.repeatMode = RepeatMode(rawValue: Int(n[0])) ?? .off
+                case "shuffle": player.toggleShuffle()
+                case "next": player.next()
+                case "seek": player.seek(to: n[0] * player.duration)
+                case "order": print("order", player.queue.map { $0.title.prefix(10) }.joined(separator: " / "))
+                case "song":
+                    if let t = library.tracks.first(where: { $0.title.trimmingCharacters(in: .whitespaces) == rest }) { player.play([t], at: 0) }
                 case "state":
                     print("state playing=\(player.isPlaying) track=\(player.current?.title ?? "-") artist=\(player.current?.artist ?? "-") pos=\(Int(player.position)) queue=\(player.queue.count) index=\(player.index)")
                 case "shot": shot(v, rest)

@@ -10,6 +10,8 @@ final class PlaybackClock: ObservableObject {
     @Published var position: Double = 0
 }
 
+enum RepeatMode: Int { case off, all, one }
+
 @MainActor
 final class Player: ObservableObject {
     let clock = PlaybackClock()
@@ -22,12 +24,13 @@ final class Player: ObservableObject {
     @Published var volume: Float = 0.8 { didSet { engine.mainMixerNode.outputVolume = volume; save(volume, "volume") } }
     @Published var bitPerfect = true { didSet { save(bitPerfect, "bitPerfect"); bitPerfectChanged() } }
     @Published var shuffle = false { didSet { save(shuffle, "shuffle") } }
+    @Published var repeatMode = RepeatMode.off { didSet { save(repeatMode.rawValue, "repeat"); reschedule() } }
     @Published var errorText: String?
 
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
     private var file: AVAudioFile?
-    private var pending: (track: Track, file: AVAudioFile)?
+    private var pending: (index: Int, track: Track, file: AVAudioFile)?
     private var gen = 0
     private var startOffset: Double = 0
     private var baseSample: Double = 0
@@ -41,6 +44,7 @@ final class Player: ObservableObject {
             if let v = d.object(forKey: "volume") as? Float { volume = v }
             if let b = d.object(forKey: "bitPerfect") as? Bool { bitPerfect = b }
             shuffle = d.bool(forKey: "shuffle")
+            repeatMode = RepeatMode(rawValue: d.integer(forKey: "repeat")) ?? .off
         }
         engine.attach(node)
         engine.mainMixerNode.outputVolume = volume
@@ -79,7 +83,16 @@ final class Player: ObservableObject {
 
     func next() {
         guard !queue.isEmpty else { return }
-        if index + 1 < queue.count { index += 1; start(queue[index], from: 0) } else { stopAll() }
+        if index + 1 < queue.count { index += 1; start(queue[index], from: 0) }
+        else if repeatMode == .all { index = 0; start(queue[index], from: 0) }
+        else { stopAll() }
+    }
+    /// Turning shuffle on also mixes up what is still to come.
+    func toggleShuffle() {
+        shuffle.toggle()
+        guard shuffle, index + 2 < queue.count else { return }
+        queue.replaceSubrange((index + 1)..., with: queue[(index + 1)...].shuffled())
+        reschedule()
     }
     func previous() {
         guard !queue.isEmpty else { return }
@@ -92,6 +105,15 @@ final class Player: ObservableObject {
     func stopAll() {
         gen += 1; node.stop(); isPlaying = false; position = 0; current = nil; timer?.invalidate()
         if let o = originalRate { setDeviceRate(o) }
+    }
+
+    /// The position this instant, for things that move every frame. `position` ticks five times a second.
+    var livePosition: Double {
+        guard isPlaying, let t = node.lastRenderTime, t.isHostTimeValid,
+              let p = node.playerTime(forNodeTime: t), p.sampleRate > 0 else { return position }
+        let since = AVAudioTime.seconds(forHostTime: mach_absolute_time()) - AVAudioTime.seconds(forHostTime: t.hostTime)
+        let played = (Double(p.sampleTime) - baseSample) / p.sampleRate + min(0.1, max(-0.1, since))
+        return min(duration, max(0, startOffset + played))
     }
 
     // MARK: core
@@ -120,13 +142,26 @@ final class Player: ObservableObject {
         startTimer(); updateNowPlaying()
     }
 
+    /// The queue position that follows this song when it ends by itself.
+    private var followingIndex: Int? {
+        if repeatMode == .one { return index }
+        if index + 1 < queue.count { return index + 1 }
+        return repeatMode == .all && !queue.isEmpty ? 0 : nil
+    }
+
+    /// Replaces a song already lined up for gapless playback when something else should come next.
+    private func reschedule() {
+        guard current != nil, pending?.track.id != followingIndex.map({ queue[$0].id }) else { return }
+        seek(to: position)
+    }
+
     private func scheduleNextIfCompatible(_ g: Int) {
-        guard let cur = file, index + 1 < queue.count else { return }
-        let n = queue[index + 1]
+        guard let cur = file, let i = followingIndex else { return }
+        let n = queue[i]
         guard n.sampleRate == current?.sampleRate, let nf = try? AVAudioFile(forReading: n.url),
               nf.processingFormat.sampleRate == cur.processingFormat.sampleRate,
               nf.processingFormat.channelCount == cur.processingFormat.channelCount else { return }
-        pending = (n, nf)
+        pending = (i, n, nf)
         node.scheduleFile(nf, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor in self?.finished(g) }
         }
@@ -136,11 +171,12 @@ final class Player: ObservableObject {
         guard g == gen else { return }
         if let p = pending {            // gapless hand-over: next file is already playing
             pending = nil
-            index += 1; current = p.track; file = p.file
+            index = p.index; current = p.track; file = p.file
             startOffset = 0; baseSample = currentSample(); position = 0
             scheduleNextIfCompatible(g)
             updateNowPlaying()
-        } else { next() }
+        } else if repeatMode == .one, queue.indices.contains(index) { start(queue[index], from: 0) }
+        else { next() }
     }
 
     private func currentSample() -> Double {

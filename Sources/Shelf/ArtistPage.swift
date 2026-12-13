@@ -14,6 +14,7 @@ struct ArtistDetail: View {
     @ObservedObject private var listeners = Listeners.shared
     @State private var everySong = false
     @State private var everyAlbum = false
+    @State private var opened: Album?
 
     var body: some View {
         let _ = online.tick
@@ -41,9 +42,14 @@ struct ArtistDetail: View {
                         .background(Capsule().fill(Color.black.opacity(0.65))).contentShape(Capsule())
                 }
                 .buttonStyle(.plain).keyboardShortcut(.cancelAction).padding(.leading, 24).padding(.top, 20)
+                .disabled(opened != nil)        // esc closes the open album first
+                if let a = opened {
+                    AlbumPage(album: a, back: artist.name) { withAnimation(.easeInOut(duration: 0.3)) { opened = nil } }
+                        .transition(.opacity)
+                }
             }
         }
-        .onChange(of: artist.id) { everySong = false; everyAlbum = false }
+        .onChange(of: artist.id) { everySong = false; everyAlbum = false; opened = nil }
     }
 
     private func banner(width: CGFloat, height: CGFloat, songs: [Track]) -> some View {
@@ -148,7 +154,7 @@ struct ArtistDetail: View {
     }
 
     private func album(_ a: Album) -> some View {
-        Button { player.play(a.tracks, at: 0) } label: {
+        Button { withAnimation(.easeInOut(duration: 0.3)) { opened = a } } label: {
             VStack(alignment: .leading, spacing: 7) {
                 Color.clear.aspectRatio(1, contentMode: .fit).overlay { Cover(id: a.id, path: a.tracks.first?.path) }.clipped()
                     .overlay(Rectangle().stroke(Color.white.opacity(0.18)))
@@ -156,7 +162,7 @@ struct ArtistDetail: View {
                 Text(a.year).font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.dim)
             }
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).help("Play \(a.title)")
+        }.buttonStyle(.plain).help("Open \(a.title)")
     }
 
     /// Others in your library who share this artist's main genre, in one row.

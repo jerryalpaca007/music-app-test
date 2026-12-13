@@ -9,6 +9,7 @@ struct NowPlayingView: View {
     @EnvironmentObject var art: Artwork
     @StateObject private var lyrics = Lyrics()
     @State private var panel: Int?          // beside the cover: nothing, lyrics or the queue
+    @AppStorage(LyricsSource.key) private var source = LyricsSource.auto.rawValue
 
     var body: some View {
         let t = player.current
@@ -20,6 +21,7 @@ struct NowPlayingView: View {
         }
         .onAppear { if let t { lyrics.load(for: t) } }
         .onChange(of: player.current?.id) { _ in if let t = player.current { lyrics.load(for: t) } }
+        .onChange(of: source) { _ in if let t = player.current { lyrics.load(for: t) } }
     }
 
     private func layout(_ accent: Color) -> some View {
@@ -170,28 +172,41 @@ struct LyricsPane: View {
     var body: some View {
         if !lyrics.lines.isEmpty {
             let cur = currentIndex()
+            let duet = lyrics.lines.contains(where: \.right)
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 18) {
                         Spacer().frame(height: 60)
                         ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { i, l in
+                            // a line stays lit while its backing vocals run on into the next one
+                            let singing = i == cur || (i < cur && l.until > clock.position)
                             Button { player.seek(to: l.time) } label: {
                                 LyricRow(line: l, next: i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].time : player.duration,
-                                         state: i == cur ? 0 : (i < cur ? 1 : 2), distance: abs(i - cur), position: clock.position, accent: accent)
+                                         state: singing ? 0 : (i < cur ? 1 : 2), distance: abs(i - cur),
+                                         playing: player.isPlaying, position: { player.livePosition })
+                                    .padding(l.right ? .leading : .trailing, duet ? 48 : 0)
                                     .contentShape(Rectangle())
                             }.buttonStyle(.plain).id(i)
                         }
+                        credit.padding(.top, 14)
                         Spacer().frame(height: 200)
                     }
                 }
-                .onChange(of: cur) { c in if c >= 0 { withAnimation(.easeInOut(duration: 0.6)) { proxy.scrollTo(c, anchor: .init(x: 0.5, y: 0.35)) } } }
+                .onChange(of: cur) { c in if c >= 0 { withAnimation(.spring(response: 0.8, dampingFraction: 0.9)) { proxy.scrollTo(c, anchor: .init(x: 0.5, y: 0.35)) } } }
             }
         } else if let p = lyrics.plain, !p.isEmpty {
-            ScrollView(showsIndicators: false) { Text(p).font(.system(size: 16)).lineSpacing(6).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 20) }
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 24) {
+                    Text(p).font(.system(size: 16)).lineSpacing(6)
+                    credit
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 20)
+            }
         } else {
             Text(lyrics.loading ? "Looking for lyrics…" : "No lyrics found").eyebrow().frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
+
+    private var credit: some View { Text(lyrics.credit).font(.system(size: 11)).foregroundStyle(Theme.dim).lineSpacing(3) }
 }
 
 struct LyricRow: View {
@@ -199,21 +214,150 @@ struct LyricRow: View {
     let next: Double
     let state: Int         // 0 current, 1 past, 2 upcoming
     let distance: Int
-    let position: Double
-    let accent: Color
+    let playing: Bool
+    let position: () -> Double
+
+    private var rest: Bool { line.text.isEmpty }
+    private var text: String { rest ? (line.end == nil ? "♪" : "● ● ●") : line.text }
+    private var words: Text { Text(text).font(.system(size: rest && line.end != nil ? 16 : 26, weight: .bold)) }
+    /// Without word timing a long pause after a short line shouldn't slow its fill.
+    private var sung: Double {
+        if let end = line.end { return max(0.2, end - line.time) }
+        return max(0.2, min(next - line.time, 1.5 + Double(text.count) * 0.11))
+    }
+    private var side: Alignment { line.right ? .trailing : .leading }
+
     var body: some View {
-        let text = line.text.isEmpty ? "♪" : line.text
-        let frac = state == 0 ? min(1, max(0, (position - line.time) / max(0.2, next - line.time))) : (state == 1 ? 1 : 0)
-        Text(text).font(.system(size: 26, weight: .bold)).foregroundStyle(Color.white.opacity(0.32))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .leading) {
-                Text(text).font(.system(size: 26, weight: .bold)).foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .leading)
-                    .mask(alignment: .leading) { GeometryReader { g in Rectangle().frame(width: g.size.width * frac) } }
-                    .opacity(state == 0 ? 1 : 0)
+        Group {
+            if state == 0 {
+                TimelineView(.animation(paused: !playing)) { _ in lit(position()) }
+            } else {
+                VStack(alignment: side.horizontal, spacing: 6) {
+                    words.foregroundStyle(Color.white.opacity(0.32))
+                    if !line.backing.isEmpty { plainBacking.foregroundStyle(Color.white.opacity(0.22)) }
+                }
             }
-            .scaleEffect(state == 0 ? 1.0 : 0.94, anchor: .leading)
-            .opacity(state == 0 ? 1 : max(0.35, 1 - Double(distance) * 0.18))
-            .animation(.easeOut(duration: 0.35), value: state)
+        }
+        .multilineTextAlignment(line.right ? .trailing : .leading)
+        .frame(maxWidth: .infinity, alignment: side)
+        .scaleEffect(state == 0 ? 1.0 : 0.94, anchor: line.right ? .trailing : .leading)
+        .opacity(state == 0 ? 1 : max(0.35, 1 - Double(distance) * 0.18))
+        .animation(.spring(response: 0.5, dampingFraction: 0.85), value: state)
+    }
+
+    private var plainBacking: Text {
+        Text(line.backing.map { $0.text + ($0.space ? " " : "") }.joined()).font(.system(size: 17, weight: .bold))
+    }
+
+    /// The line while it is being sung.
+    @ViewBuilder private func lit(_ now: Double) -> some View {
+        VStack(alignment: side.horizontal, spacing: 6) {
+            if #available(macOS 15, *), !line.words.isEmpty {
+                timed(line.words, size: 26).textRenderer(WordSweep(words: line.words, now: now))
+            } else {
+                filled(min(1, max(0, (now - line.time) / sung)))
+            }
+            if !line.backing.isEmpty {
+                if #available(macOS 15, *) {
+                    timed(line.backing, size: 17).textRenderer(WordSweep(words: line.backing, now: now))
+                } else {
+                    plainBacking.foregroundStyle(Color.white.opacity(0.7))
+                }
+            }
+        }
+    }
+
+    /// The words as one piece of text that wraps normally, each part tagged with its number.
+    @available(macOS 15, *)
+    private func timed(_ words: [LyricWord], size: CGFloat) -> Text {
+        words.enumerated().reduce(Text("")) { all, w in
+            all + Text(w.element.text).customAttribute(WordNumber(n: w.offset)) + Text(w.element.space ? " " : "")
+        }
+        .font(.system(size: size, weight: .bold)).foregroundColor(.white)
+    }
+
+    @ViewBuilder private func filled(_ fraction: Double) -> some View {
+        if #available(macOS 15, *) {
+            words.foregroundStyle(.white).textRenderer(LyricSweep(fraction: fraction))
+        } else {
+            words.foregroundStyle(Color.white.opacity(0.32)).overlay(alignment: .leading) {
+                words.foregroundStyle(.white).mask(alignment: .leading) { GeometryReader { g in Rectangle().frame(width: g.size.width * fraction) } }
+            }
+        }
+    }
+}
+
+@available(macOS 15, *)
+private struct WordNumber: TextAttribute { let n: Int }
+
+/// Lights each word as it is sung, and lifts it a little as it goes.
+@available(macOS 15, *)
+private struct WordSweep: TextRenderer {
+    let words: [LyricWord]
+    let now: Double
+
+    var displayPadding: EdgeInsets { EdgeInsets(top: 4, leading: 0, bottom: 0, trailing: 0) }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        var widths: [Int: CGFloat] = [:], done: [Int: CGFloat] = [:]
+        for row in layout {
+            for run in row { if let n = run[WordNumber.self]?.n { widths[n, default: 0] += run.typographicBounds.width } }
+        }
+        for row in layout {
+            for run in row {
+                guard let n = run[WordNumber.self]?.n, n < words.count else { continue }
+                let w = words[n], box = run.typographicBounds.rect
+                let progress = min(1, max(0, (now - w.time) / max(0.08, w.end - w.time)))
+                let soft: CGFloat = 12
+                let reach = (widths[n]! + soft) * progress - soft / 2 - done[n, default: 0]
+                done[n, default: 0] += box.width
+                let rise = min(1, max(0, (now - w.time) / max(0.35, w.end - w.time)))
+                var run_ = context
+                run_.translateBy(x: 0, y: -2 * rise * (2 - rise))
+                if progress >= 1 { run_.draw(run); continue }
+                var dim = run_
+                dim.opacity = 0.32
+                dim.draw(run)
+                guard reach > -soft / 2 else { continue }
+                var bright = run_
+                let edge = box.minX + reach
+                bright.clipToLayer { mask in
+                    mask.fill(Path(box.insetBy(dx: -soft, dy: -6)),
+                              with: .linearGradient(Gradient(colors: [.white, .clear]),
+                                                    startPoint: CGPoint(x: edge - soft / 2, y: 0), endPoint: CGPoint(x: edge + soft / 2, y: 0)))
+                }
+                bright.draw(run)
+            }
+        }
+    }
+}
+
+/// Lights the text in reading order, one wrapped row after another, with a soft leading edge.
+@available(macOS 15, *)
+private struct LyricSweep: TextRenderer {
+    let fraction: Double
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        let soft: CGFloat = 28
+        let total = layout.reduce(0) { $0 + $1.typographicBounds.width }
+        var reach = (total + soft) * fraction - soft / 2     // how far the edge has travelled
+        for row in layout {
+            let box = row.typographicBounds.rect
+            var dim = context
+            dim.opacity = 0.32
+            dim.draw(row)
+            if reach > -soft / 2 {
+                var lit = context
+                let edge = box.minX + reach
+                lit.clipToLayer { mask in
+                    mask.fill(Path(box.insetBy(dx: -soft, dy: -6)),
+                              with: .linearGradient(Gradient(colors: [.white, .clear]),
+                                                    startPoint: CGPoint(x: edge - soft / 2, y: 0), endPoint: CGPoint(x: edge + soft / 2, y: 0)))
+                }
+                lit.draw(row)
+            }
+            reach -= box.width
+        }
     }
 }
 

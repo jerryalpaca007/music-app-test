@@ -93,9 +93,9 @@ final class Library: ObservableObject {
 }
 
 enum Scanner {
-    static func read(_ path: String) async -> Track? {
-        let url = URL(fileURLWithPath: path)
-        let asset = AVURLAsset(url: url)
+    /// Every text tag in the file, keys upper-cased.
+    static func tags(_ path: String) async -> [String: String] {
+        let asset = AVURLAsset(url: URL(fileURLWithPath: path))
         var meta: [String: String] = [:]
         if let fmts = try? await asset.load(.availableMetadataFormats) {
             for f in fmts {
@@ -106,6 +106,12 @@ enum Scanner {
                 }
             }
         }
+        return meta
+    }
+
+    static func read(_ path: String) async -> Track? {
+        let url = URL(fileURLWithPath: path)
+        let meta = await tags(path)
         guard let file = try? AVAudioFile(forReading: url) else { return nil }
         let sr = file.fileFormat.sampleRate
         let flags = file.fileFormat.streamDescription.pointee.mFormatFlags

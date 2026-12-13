@@ -18,6 +18,7 @@ struct ShelfApp: App {
                         AnyView(MiniPlayerView().environmentObject(library).environmentObject(player)
                             .environmentObject(artwork).environmentObject(online).environmentObject(player.clock))
                     }
+                    TouchBarLink.shared.start(player: player, art: artwork)
                     Snapshot.runIfRequested(library: library, player: player)
                 }
         }

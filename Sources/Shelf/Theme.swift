@@ -79,6 +79,7 @@ struct Scrubber: View {
     var height: CGFloat = 3
     var tint: Color?                    // defaults to the accent of what is playing
     @Environment(\.accent) private var accent
+    var live = false                    // report while dragging, not only on release
     var onSeek: (Double) -> Void
     @State private var dragging: Double?
     var body: some View {
@@ -91,7 +92,7 @@ struct Scrubber: View {
             .frame(height: height).frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { dragging = min(1, max(0, $0.location.x / g.size.width)) }
+                .onChanged { let x = min(1, max(0, $0.location.x / g.size.width)); dragging = x; if live { onSeek(x) } }
                 .onEnded { let x = min(1, max(0, $0.location.x / g.size.width)); dragging = nil; onSeek(x) })
         }
         .frame(height: 16)

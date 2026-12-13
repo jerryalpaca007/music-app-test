@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage("onlineLookups") private var lookups = true
     @AppStorage("animateArt") private var animate = true
     @AppStorage("motionArt") private var motion = true
+    @AppStorage(LyricsSource.key) private var lyricsSource = LyricsSource.auto.rawValue
     @State private var cacheSize = "…"
     @State private var artSize = ""
     @EnvironmentObject var art: Artwork
@@ -61,7 +62,9 @@ struct SettingsView: View {
                 }
 
                 card("Online") {
-                    toggle("Artist photos, bios and lyrics", "Sends artist, album and track names to Apple, TheAudioDB, Deezer, Wikipedia, LRCLIB, MusicBrainz and Spotify. Nothing else leaves your Mac.", $lookups)
+                    toggle("Artist photos, bios and lyrics", "Sends artist, album and track names, and recording codes, to Apple, TheAudioDB, Deezer, Wikipedia, lrc.red, LRCLIB, MusicBrainz and Spotify. Nothing else leaves your Mac.", $lookups)
+                    line
+                    lyricSources
                     line
                     row("Downloaded photos, lyrics and videos", cacheSize) { action("Clear") { clearCache() } }
                 }
@@ -115,6 +118,27 @@ struct SettingsView: View {
         MotionArt.shared.reset()
         for f in (try? FileManager.default.contentsOfDirectory(at: cacheFolders[2], includingPropertiesForKeys: nil)) ?? [] { try? FileManager.default.removeItem(at: f) }
         measureCache()
+    }
+
+    private var lyricSources: some View {
+        let chosen = LyricsSource(rawValue: lyricsSource) ?? .auto
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Lyrics source").font(.system(size: 13, weight: .semibold))
+                Text(chosen.detail).font(.system(size: 11)).foregroundStyle(Theme.dim)
+            }
+            HStack(spacing: 8) {
+                ForEach(LyricsSource.allCases, id: \.self) { s in
+                    Button { lyricsSource = s.rawValue } label: {
+                        Text(s.label).font(.system(size: 10, weight: s == chosen ? .bold : .medium)).tracking(1.4).textCase(.uppercase)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .foregroundStyle(s == chosen ? Color.black : Color.white)
+                            .background(s == chosen ? Color.white : Color.clear)
+                            .overlay(Rectangle().stroke(Color.white.opacity(0.35))).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }
+        }
     }
 
     private var line: some View { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
