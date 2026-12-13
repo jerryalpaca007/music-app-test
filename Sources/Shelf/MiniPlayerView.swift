@@ -1,71 +1,163 @@
 import SwiftUI
 import AppKit
 
-/// Menu-bar "Now Playing" card: text and controls left, spinning record with tonearm right.
+/// Songs marked with the heart. Kept beside the library index.
+@MainActor
+final class Favorites: ObservableObject {
+    static let shared = Favorites()
+    @Published private(set) var paths: Set<String>
+    private var file: URL { Library.supportDir.appendingPathComponent("favorites.json") }
+    init() {
+        let f = Library.supportDir.appendingPathComponent("favorites.json")
+        paths = (try? Data(contentsOf: f)).flatMap { try? JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
+    }
+    func toggle(_ t: Track) {
+        if paths.remove(t.path) == nil { paths.insert(t.path) }
+        if !Snapshot.testing { try? JSONEncoder().encode(paths).write(to: file, options: .atomic) }
+    }
+}
+
+/// Menu-bar "Now Playing" card: the cover between two bars, the record slides out beside it, with the song on top and the controls below.
 struct MiniPlayerView: View {
     @EnvironmentObject var player: Player
     @EnvironmentObject var clock: PlaybackClock     // redraws the progress line
     @EnvironmentObject var art: Artwork
-    @State private var spin = 0.0
+    @EnvironmentObject var online: OnlineArt
+    @ObservedObject private var favorites = Favorites.shared
+    @AppStorage("animateArt") private var animate = true
+    @State private var out = Snapshot.testing       // the record has slid out of the cover
 
     var body: some View {
         let t = player.current
-        ZStack {
-            LinearGradient(colors: [Color(white: 0.11), Color(white: 0.05)], startPoint: .topLeading, endPoint: .bottomTrailing)
-            HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Now Playing").font(.system(size: 10, weight: .semibold)).tracking(2).textCase(.uppercase).foregroundStyle(playingAccent(t, art))
-                    Text(t?.artist ?? "Nothing playing").font(.system(size: 13)).foregroundStyle(Theme.dim).lineLimit(1).padding(.top, 14)
-                    Text(t?.title ?? "—").font(.system(size: 22, weight: .heavy)).lineLimit(2).minimumScaleFactor(0.7).padding(.top, 2)
-                    Spacer(minLength: 8)
-                    HStack(spacing: 22) {
-                        Button { player.previous() } label: { Image(systemName: "backward.fill") }
-                        Button { player.toggle() } label: { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 20)) }
-                        Button { player.next() } label: { Image(systemName: "forward.fill") }
-                        Spacer()
-                        Menu {
-                            Button("Open Shelf") { NSApp.activate(ignoringOtherApps: true); NSApp.windows.first { $0.canBecomeMain }?.makeKeyAndOrderFront(nil) }
-                            Button("Shuffle") { player.shuffle.toggle() }
-                            Divider()
-                            Button("Quit") { NSApp.terminate(nil) }
-                        } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).fixedSize()
-                    }.buttonStyle(.plain).font(.system(size: 15)).padding(.bottom, 4)
-                    Scrubber(value: player.duration > 0 ? min(1, clock.position / player.duration) : 0, height: 2, tint: playingAccent(t, art)) { player.seek(to: $0 * player.duration) }
-                }
-                .padding(20).frame(width: 220)
-                ZStack {
-                    Circle().fill(AngularGradient(colors: [Color(white: 0.05), Color(white: 0.2), Color(white: 0.05), Color(white: 0.05), Color(white: 0.2), Color(white: 0.05)], center: .center))
-                    Canvas { ctx, s in
-                        var r = s.width * 0.22
-                        while r < s.width / 2 - 1 {
-                            ctx.stroke(Path(ellipseIn: CGRect(x: s.width / 2 - r, y: s.height / 2 - r, width: r * 2, height: r * 2)), with: .color(.white.opacity(0.05)), lineWidth: 0.7)
-                            r += 3
-                        }
-                    }
-                    Group {
-                        if let t { Cover(id: t.albumID, path: t.path) } else { Color.gray.opacity(0.3) }
-                    }.frame(width: 58, height: 58).clipShape(Circle())
-                    Circle().fill(Color.black).frame(width: 6, height: 6)
-                }
-                .frame(width: 150, height: 150).rotationEffect(.degrees(spin))
-                .overlay(alignment: .topTrailing) { Tonearm(playing: player.isPlaying).offset(x: 18, y: -18) }
-                .padding(.trailing, 16)
+        ZStack(alignment: .leading) {                // nothing behind these: the panel is clear
+            if let t {
+                MiniDisc(track: t, spinning: player.isPlaying && animate)
+                    .offset(x: out ? Self.wide - Self.disc : (320 - Self.disc) / 2)
             }
+            card(t)
+                .frame(width: 320, height: 320)
+                .clipped()
+                .overlay(Rectangle().stroke(Color.white.opacity(0.18)).allowsHitTesting(false))
+                .shadow(color: .black.opacity(0.55), radius: 12, y: 6)
         }
-        .frame(width: 400, height: 200)
-        .onAppear { if UserDefaults.standard.object(forKey: "animateArt") as? Bool ?? true { withAnimation(.linear(duration: 5).repeatForever(autoreverses: false)) { spin = 360 } } }
+        .frame(width: Self.wide, height: 320, alignment: .leading)
+        .padding(Self.margin)                        // room for the shadows
+        .onAppear { withAnimation(.spring(response: 0.7, dampingFraction: 0.75).delay(0.15)) { out = true } }
+        .contextMenu {
+            Button("Open Shelf") { openShelf() }
+            Button(player.shuffle ? "Turn shuffle off" : "Turn shuffle on") { player.shuffle.toggle() }
+            Divider()
+            Button("Quit Shelf") { NSApp.terminate(nil) }
+        }
         .preferredColorScheme(.dark)
+    }
+
+    static let wide: CGFloat = 448      // the card plus the part of the record that shows
+    static let margin: CGFloat = 20
+    static let disc: CGFloat = 288
+
+    /// The cover between two solid bars, like the window's own player bar.
+    private func card(_ t: Track?) -> some View {
+        let accent = playingAccent(t, art)
+        return ZStack {
+            if let t { Cover(id: t.albumID, path: t.path, large: true).overlay { MotionCover(track: t) } }
+            else { Theme.bar }
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    title(t)
+                    Spacer(minLength: 0)
+                    if let t {
+                        ShareLink(item: t.url) { square("square.and.arrow.up") }.buttonStyle(.plain).help("Share this song's file")
+                        Button { favorites.toggle(t) } label: { square(favorites.paths.contains(t.path) ? "heart.fill" : "heart", on: favorites.paths.contains(t.path)) }
+                            .buttonStyle(.plain).help(favorites.paths.contains(t.path) ? "Remove from Liked" : "Add to Liked")
+                    }
+                }
+                .padding(10)
+                .background(Theme.bg.opacity(0.88))
+                .overlay(alignment: .bottom) { hairline }
+                Spacer()
+                VStack(spacing: 8) {
+                    HStack(spacing: 10) {
+                        Text(Track.fmt(clock.position)).frame(width: 36, alignment: .leading)
+                        Scrubber(value: player.duration > 0 ? min(1, clock.position / player.duration) : 0, height: 4, tint: accent) { player.seek(to: $0 * player.duration) }
+                        Text(Track.fmt(player.duration)).frame(width: 36, alignment: .trailing)
+                    }
+                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.dim)
+                    HStack(spacing: 28) {
+                        control("backward.fill") { player.previous() }
+                        Button { player.toggle() } label: {
+                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 16)).foregroundStyle(.black)
+                                .frame(width: 42, height: 42).background(Circle().fill(.white)).contentShape(Circle())
+                        }.buttonStyle(.plain)
+                        control("forward.fill") { player.next() }
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(Theme.bg.opacity(0.88))
+                .overlay(alignment: .top) { hairline }
+            }
+            .foregroundStyle(.white)
+        }
+    }
+
+    private var hairline: some View { Rectangle().fill(Color.white.opacity(0.14)).frame(height: 1) }
+
+    /// Artist photo, song and artist; clicking them brings up the main window.
+    private func title(_ t: Track?) -> some View {
+        Button(action: openShelf) {
+            HStack(spacing: 10) {
+                Group {
+                    if let t, let photo = online.image(for: t.albumArtist) { Color.clear.overlay { Image(nsImage: photo).resizable().scaledToFill() } }
+                    else if let t { Cover(id: t.albumID, path: t.path) }
+                    else { Color.white.opacity(0.08).overlay(Image(systemName: "music.note")) }
+                }
+                .frame(width: 36, height: 36).clipped()
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(t?.title ?? "Nothing playing").font(.system(size: 13, weight: .heavy)).textCase(.uppercase).lineLimit(1).minimumScaleFactor(0.85)
+                    Text(t?.artist ?? "Open Shelf").font(.system(size: 10, design: .monospaced)).textCase(.uppercase).foregroundStyle(Theme.dim).lineLimit(1)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func square(_ icon: String, on: Bool = false) -> some View {
+        Image(systemName: icon).font(.system(size: 13, weight: .medium)).foregroundStyle(on ? Color.black : Color.white)
+            .frame(width: 32, height: 32).background(on ? Color.white : Color.clear)
+            .overlay(Rectangle().stroke(Color.white.opacity(0.3))).contentShape(Rectangle())
+    }
+    private func control(_ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).font(.system(size: 18)).frame(width: 36, height: 34).contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+    }
+    private func openShelf() {
+        StatusMenu.shared.close()
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.windows.first { $0.canBecomeMain }?.makeKeyAndOrderFront(nil)
     }
 }
 
-struct Tonearm: View {
-    let playing: Bool
+/// The record behind the cover. It turns once every six seconds, and keeps its place when stopped.
+private struct MiniDisc: View {
+    let track: Track
+    let spinning: Bool
+    @State private var turned = 0.0     // degrees covered before the current spin
+    @State private var since: Date?
+
     var body: some View {
-        Canvas { ctx, s in
-            var p = Path(); p.move(to: CGPoint(x: s.width - 14, y: 14)); p.addLine(to: CGPoint(x: s.width * 0.55, y: s.height * 0.62)); p.addLine(to: CGPoint(x: s.width * 0.48, y: s.height * 0.7))
-            ctx.stroke(p, with: .color(Color(white: 0.8)), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-            ctx.fill(Path(ellipseIn: CGRect(x: s.width - 24, y: 4, width: 20, height: 20)), with: .color(Color(white: 0.3)))
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: since == nil)) { time in
+            VinylFace(id: track.albumID, path: track.path, size: MiniPlayerView.disc)
+                .rotationEffect(.degrees(turned + (since.map { time.date.timeIntervalSince($0) * 60 } ?? 0)))
         }
-        .frame(width: 90, height: 100).rotationEffect(.degrees(playing ? 0 : -22), anchor: .topTrailing).animation(.easeInOut(duration: 0.6), value: playing)
+        .background(Circle().fill(Color(white: 0.05)).padding(1).shadow(color: .black.opacity(0.6), radius: 12, y: 6))
+        .allowsHitTesting(false)
+        .onAppear { spin(spinning) }
+        .onChange(of: spinning) { spin($0) }
+    }
+
+    private func spin(_ on: Bool) {
+        if let since { turned = (turned + Date().timeIntervalSince(since) * 60).truncatingRemainder(dividingBy: 360) }
+        since = on ? Date() : nil
     }
 }

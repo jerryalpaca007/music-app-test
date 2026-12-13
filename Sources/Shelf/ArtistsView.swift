@@ -1,15 +1,14 @@
 import SwiftUI
 
 /// Where one card of the wheel lands on screen: the design's 3D transform chain, worked out by hand.
-/// rotateY(angle) translateZ(250) on a wheel tilted rotateZ(14°) then rotateX(-22°), seen from 1500 away.
+/// rotateY(angle) translateZ(250) on a wheel leaning rotateZ(14°), viewed level, from 1500 away.
 enum Wheel {
     static let card = CGSize(width: 140, height: 190)
     static let step = 36.0                     // ten cards to a turn
     static let radius = 250.0
-    static let restTip = -22.0                 // the design's viewing angle
-    static let tips = -34.0...8.0              // how far dragging may tilt it
+    static let tip = 0.0                       // looked at straight on
 
-    static func project(_ x: Double, _ y: Double, angle: Double, scale: Double, tip degrees: Double) -> CGPoint {
+    static func project(_ x: Double, _ y: Double, angle: Double, scale: Double, tip degrees: Double = Wheel.tip) -> CGPoint {
         let a = angle * .pi / 180, roll = 14 * Double.pi / 180, tip = degrees * .pi / 180
         let x0 = x * scale, y0 = y * scale
         // around the wheel
@@ -27,7 +26,7 @@ enum Wheel {
     }
 
     /// Nearness of a card's centre, for stacking order.
-    static func depth(angle: Double, tip degrees: Double) -> Double {
+    static func depth(angle: Double, tip degrees: Double = Wheel.tip) -> Double {
         let a = angle * .pi / 180, roll = 14 * Double.pi / 180, tip = degrees * .pi / 180
         let x = radius * sin(a), z = radius * cos(a)
         return x * sin(roll) * sin(tip) + z * cos(tip)
@@ -38,17 +37,16 @@ enum Wheel {
 struct OnWheel: GeometryEffect {
     var angle: Double
     var scale: Double
-    var tip: Double
     var fit: Double                            // the page's size relative to the design
-    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, Double> {
-        get { AnimatablePair(AnimatablePair(angle, scale), tip) }
-        set { angle = newValue.first.first; scale = newValue.first.second; tip = newValue.second }
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(angle, scale) }
+        set { angle = newValue.first; scale = newValue.second }
     }
 
     func effectValue(size: CGSize) -> ProjectionTransform {
         let w = Double(size.width), h = Double(size.height)
         let p = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map { c -> CGPoint in
-            let q = Wheel.project(c.0 * w, c.1 * h, angle: angle, scale: scale, tip: tip)
+            let q = Wheel.project(c.0 * w, c.1 * h, angle: angle, scale: scale)
             return CGPoint(x: q.x * fit, y: q.y * fit)
         }
         // the projective map that takes the card's rectangle onto those four corners
@@ -69,14 +67,15 @@ struct OnWheel: GeometryEffect {
 }
 
 struct ArtistsView: View {
+    var start: Jump? = nil
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @EnvironmentObject var online: OnlineArt
     @Environment(\.isEnabled) private var enabled      // false while the full-screen player covers the page
     @State private var turn = 0.0              // in cards; counts on past the ends, so the wheel takes the short way
-    @State private var tip = Snapshot.testing ? Wheel.restTip : UserDefaults.standard.object(forKey: "wheelTip") as? Double ?? Wheel.restTip
-    @State private var grab: (turn: Double, tip: Double, sideways: Bool)?     // set while dragging
+    @State private var grab: Double?           // where the wheel was when a drag or swipe began
     @State private var detail = false
+    @State private var rested: Int?            // the artist the side panel shows: the front one once the wheel slows
 
     var body: some View {
         let artists = library.artists
@@ -87,30 +86,38 @@ struct ArtistsView: View {
                     let n = artists.count
                     let at = Int(turn.rounded())       // the card nearest the front
                     let index = ((at % n) + n) % n
-                    let a = artists[index]
+                    let a = artists[min(n - 1, rested ?? index)]
                     let accent = AccentStore.color(id: a.albums.first?.id ?? a.id, image: Artwork.shared.image(for: a.albums[0]))
                     RadialGradient(colors: [accent.opacity(0.25), .clear], center: UnitPoint(x: 0.28, y: 0.55), startRadius: 0, endRadius: 560)
-                        .allowsHitTesting(false).animation(.easeInOut(duration: 0.8), value: turn)
+                        .allowsHitTesting(false).animation(.easeInOut(duration: 0.8), value: a.id)
                     Text("Artists").eyebrow().padding(.leading, 28).padding(.top, 26)
                     wheel(artists, fit: fit)
                         .highPriorityGesture(drag(fit: fit))    // a click still reaches the card
-                    side(a, width: max(380, geo.size.width - 606 * fit - 36), height: geo.size.height)
-                        .offset(x: 606 * fit, y: 22)
+                    ArtistSide(artist: a, width: max(380, geo.size.width - 606 * fit - 36), height: geo.size.height) {
+                        withAnimation(.easeInOut(duration: 0.3)) { detail = true }
+                    }
+                    .equatable()                // left alone while the wheel moves
+                    .offset(x: 606 * fit, y: 22)
+                    // filling the panel takes a few frames, so it waits for a pause
+                    .task(id: index) {
+                        if rested != nil { try? await Task.sleep(nanoseconds: 220_000_000) }
+                        if !Task.isCancelled { rested = index }
+                    }
                     HStack(spacing: 14) {
                         arrow("arrow.left") { turn = turn.rounded() - 1 }.keyboardShortcut(.leftArrow, modifiers: [])
                         arrow("arrow.right") { turn = turn.rounded() + 1 }.keyboardShortcut(.rightArrow, modifiers: [])
                         Text(String(format: "%03d / %03d", index + 1, n)).eyebrow()
-                        if abs(tip - Wheel.restTip) > 0.5 {
-                            Button { withAnimation(.easeInOut(duration: 0.4)) { tip = Wheel.restTip }; keepTip() } label: {
-                                Text("Reset angle").eyebrow().foregroundStyle(.white).padding(.leading, 8).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
                     }.offset(x: 28, y: geo.size.height - 62)
-                    if detail { ArtistDetail(artist: a, accent: accent, close: { withAnimation(.easeInOut(duration: 0.3)) { detail = false } }).transition(.opacity) }
+                    if detail { ArtistDetail(artist: a, accent: accent,
+                                             show: { id in if let i = artists.firstIndex(where: { $0.id == id }) { turn = Double(i) } },
+                                             close: { withAnimation(.easeInOut(duration: 0.3)) { detail = false } }).transition(.opacity) }
                 }
             }
         }
         .clipped()
+        .onAppear {
+            if case .artist(let id) = start, let i = library.artists.firstIndex(where: { $0.id == id }) { turn = Double(i); detail = true }
+        }
     }
 
     func arrow(_ name: String, _ f: @escaping () -> Void) -> some View {
@@ -119,21 +126,17 @@ struct ArtistsView: View {
         }.buttonStyle(.plain)
     }
 
-    func keepTip() { if !Snapshot.testing { UserDefaults.standard.set(tip, forKey: "wheelTip") } }
-
-    /// Sideways spins the wheel, up and down tilts it. The first movement picks which.
+    /// Dragging or swiping sideways spins the wheel.
     func move(_ by: CGSize, perCard: Double) {
-        let g = grab ?? (turn, tip, abs(by.width) >= abs(by.height))
-        grab = g
-        if g.sideways { turn = g.turn - Double(by.width) / perCard }
-        else { tip = min(Wheel.tips.upperBound, max(Wheel.tips.lowerBound, g.tip - Double(by.height) * 0.25)) }
+        let from = grab ?? turn
+        grab = from
+        turn = from - Double(by.width) / perCard
     }
 
     /// Lets go: the wheel settles on one card. `ahead` is how much further a flick would have carried it.
     func release(ahead: Double = 0) {
-        guard let g = grab else { return }
+        guard grab != nil else { return }
         grab = nil
-        guard g.sideways else { return keepTip() }
         let target = (turn + min(4, max(-4, ahead))).rounded()
         withAnimation(.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.7)) { turn = target }
     }
@@ -162,8 +165,8 @@ struct ArtistsView: View {
                     ArtistTile(artist: artist, front: slot == at, away: abs(slot - at) > 2)
                 }
                 .buttonStyle(.plain)
-                .modifier(OnWheel(angle: angle, scale: 1 + 0.12 * max(0, 1 - abs(d)), tip: tip, fit: fit))
-                .zIndex(Wheel.depth(angle: angle, tip: tip))
+                .modifier(OnWheel(angle: angle, scale: 1 + 0.12 * max(0, 1 - abs(d)), fit: fit))
+                .zIndex(Wheel.depth(angle: angle))
                 .transition(.opacity)
             }
         }
@@ -172,6 +175,19 @@ struct ArtistsView: View {
         .contentShape(Rectangle())                  // drag from the space around the cards too
         .background(TrackpadSwipe(active: enabled && !detail, changed: { move($0, perCard: 160 * Double(fit)) }, ended: { release() }))
     }
+}
+
+/// Beside the wheel: the front artist's genre, bio, albums and first tracks.
+struct ArtistSide: View, Equatable {
+    let artist: Artist
+    let width: CGFloat
+    let height: CGFloat
+    let open: () -> Void
+    @EnvironmentObject var player: Player
+    @EnvironmentObject var online: OnlineArt
+    nonisolated static func == (a: ArtistSide, b: ArtistSide) -> Bool {
+        a.artist == b.artist && a.width == b.width && a.height == b.height
+    }
 
     func genre(of a: Artist) -> String {
         var n: [String: Int] = [:]
@@ -179,10 +195,11 @@ struct ArtistsView: View {
         return n.max { $0.value < $1.value }?.key ?? ""
     }
 
-    func side(_ a: Artist, width: CGFloat, height: CGFloat) -> some View {
+    var body: some View {
+        let a = artist
         let room = max(2, Int((height - 470) / 38))     // as many top tracks as fit
         return VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(.easeInOut(duration: 0.3)) { detail = true } } label: {
+            Button(action: open) {
                 Text("View full artist →").font(.system(size: 10)).tracking(1.6).textCase(.uppercase)
                     .padding(.horizontal, 14).padding(.vertical, 8).overlay(Rectangle().stroke(Color.white.opacity(0.3))).contentShape(Rectangle())
             }.buttonStyle(.plain).padding(.bottom, 18)
@@ -255,74 +272,5 @@ struct ArtistTile: View {
         .contentShape(Rectangle())
         .overlay(Rectangle().stroke(Color.white.opacity(0.18)))
         .brightness(front ? 0 : away ? -0.62 : -0.35)
-    }
-}
-
-struct ArtistDetail: View {
-    let artist: Artist
-    let accent: Color
-    var close: () -> Void
-    @EnvironmentObject var player: Player
-    @EnvironmentObject var online: OnlineArt
-    var body: some View {
-        let _ = online.tick
-        GeometryReader { geo in
-            let short = geo.size.height < 700       // tighter header so more tracks fit
-            let tableTop: CGFloat = short ? 390 : 490
-            ZStack(alignment: .topLeading) {
-                Theme.bg
-                RadialGradient(colors: [accent.opacity(0.3), .clear], center: UnitPoint(x: 0.78, y: 0.3), startRadius: 0, endRadius: 520)
-                HStack(spacing: 14) {
-                    Button(action: close) { HStack(spacing: 14) { Image(systemName: "arrow.left").font(.system(size: 16)); Text("Artists").foregroundStyle(Theme.dim) }.frame(height: 30).contentShape(Rectangle()) }.buttonStyle(.plain)
-                    ; Text("›").foregroundStyle(Theme.dim); Text(artist.name)
-                }.font(.system(size: 12)).padding(.leading, 40).padding(.top, 36)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Artist").font(.system(size: 12)).tracking(1.5).textCase(.uppercase)
-                    Text(artist.name).font(.system(size: short ? 48 : 64, weight: .heavy)).tracking(-2).lineLimit(2).minimumScaleFactor(0.5).padding(.top, 8)
-                    Text(online.bio(for: artist.name) ?? "").font(.system(size: 13)).foregroundStyle(Color.white.opacity(0.62)).lineSpacing(3).lineLimit(short ? 2 : 4).padding(.top, 14).frame(maxWidth: 440, alignment: .leading)
-                    Text("\(artist.albums.count) album\(artist.albums.count == 1 ? "" : "s") · \(artist.tracks.count) song\(artist.tracks.count == 1 ? "" : "s") · \(Int(artist.tracks.reduce(0) { $0 + $1.duration } / 60)) min").font(.system(size: 12)).padding(.top, 12)
-                    HStack(spacing: 22) {
-                        Button { player.play(artist.tracks, at: 0, shuffled: false) } label: {
-                            Image(systemName: "play.fill").font(.system(size: 16)).frame(width: 52, height: 52).background(Circle().fill(accent))
-                        }.buttonStyle(.plain)
-                        Button { player.play(artist.tracks.shuffled(), at: 0) } label: { Image(systemName: "shuffle").font(.system(size: 18)).frame(width: 40, height: 40).contentShape(Rectangle()) }.buttonStyle(.plain)
-                    }.padding(.top, 22)
-                }.frame(width: 560, alignment: .leading).offset(x: 60, y: short ? 70 : 100)
-                // arch portrait
-                ZStack {
-                    if let img = online.image(for: artist.name) { Image(nsImage: img).resizable().scaledToFill() }
-                    else { Cover(id: artist.albums[0].id, path: artist.albums[0].tracks.first?.path) }
-                    LinearGradient(colors: [.clear, Theme.bg], startPoint: .init(x: 0.5, y: 0.55), endPoint: .bottom)
-                }
-                .frame(width: short ? 270 : 330, height: short ? 330 : 400).clipShape(UnevenRoundedRectangle(topLeadingRadius: short ? 135 : 165, topTrailingRadius: short ? 135 : 165))
-                .allowsHitTesting(false)
-                .offset(x: geo.size.width - (short ? 360 : 420), y: short ? 30 : 40)
-                // table
-                VStack(spacing: 0) {
-                    HStack { Text("#").frame(width: 30, alignment: .leading); Text("Title").frame(maxWidth: .infinity, alignment: .leading); Text("Album").frame(width: 220, alignment: .leading); Text("Time").frame(width: 60, alignment: .trailing) }
-                        .font(.system(size: 10)).tracking(1.4).textCase(.uppercase).foregroundStyle(Color.white.opacity(0.7)).frame(height: 38)
-                        .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.2)).frame(height: 1) }
-                    BarScroll(inset: 16) {
-                        VStack(spacing: 0) {
-                            ForEach(Array(artist.tracks.enumerated()), id: \.element.id) { i, t in
-                                Button { player.play(artist.tracks, at: i) } label: { HStack(spacing: 14) {
-                                    Text(String(format: "%02d", i + 1)).font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.dim).frame(width: 30, alignment: .leading)
-                                    Cover(id: t.albumID, path: t.path).frame(width: 38, height: 38).clipped()
-                                    VStack(alignment: .leading, spacing: 3) { Text(t.title).font(.system(size: 13)).lineLimit(1); Text(artist.name).font(.system(size: 11)).foregroundStyle(Theme.dim) }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    Text(t.album).font(.system(size: 12)).foregroundStyle(Theme.dim).lineLimit(1).frame(width: 220, alignment: .leading)
-                                    Text(t.timeString).font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.dim).frame(width: 60, alignment: .trailing)
-                                }
-                                .frame(height: 52).contentShape(Rectangle())
-                                .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1) } }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 50).frame(width: geo.size.width, height: max(120, geo.size.height - tableTop - 10))
-                .offset(y: tableTop)
-            }
-        }
     }
 }

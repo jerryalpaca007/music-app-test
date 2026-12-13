@@ -1,12 +1,12 @@
 import SwiftUI
-import CoreImage
 
 struct AlbumsView: View {
+    var start: Jump? = nil
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @EnvironmentObject var art: Artwork
     @State private var selected: Album?
-    @State private var hover: String?
+    @State private var pointer = CrateHover()     // held but not watched here: hovering mustn't redraw the page
     @State private var vinylOut = false
     @State private var heroIn = false
 
@@ -21,18 +21,21 @@ struct AlbumsView: View {
                     pane(width: geo.size.width - crateWidth, height: geo.size.height)
                         .frame(width: geo.size.width - crateWidth, height: geo.size.height)
                 }
-                if let h = hover, let a = library.albums.first(where: { $0.id == h }) {
-                    nameTag(a, width: max(200, geo.size.width - crateWidth - 90))
-                        .frame(width: geo.size.width, height: geo.size.height, alignment: .bottomTrailing)
-                        .allowsHitTesting(false)
-                }
+                CrateNameTag(pointer: pointer, albums: library.albums, width: max(200, geo.size.width - crateWidth - 90))
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .bottomTrailing)
+                    .allowsHitTesting(false)
             }
         }
         .clipped()
+        // the test driver's "bench hover" sweeps the pointer's record with this
+        .onReceive(NotificationCenter.default.publisher(for: .init("benchHover"))) { n in
+            if let i = n.object as? Int, library.albums.indices.contains(i) { pointer.id = library.albums[i].id }
+        }
         .onAppear {
+            if case .album(let id) = start, let a = library.albums.first(where: { $0.id == id }) { pick(a) }
             if let n = ProcessInfo.processInfo.environment["SHELF_SELECT"], let i = Int(n), library.albums.indices.contains(i) { pick(library.albums[i]) }
             // The test driver can't move a real pointer, so it asks for a hover this way.
-            if let n = ProcessInfo.processInfo.environment["SHELF_HOVER"], let i = Int(n), library.albums.indices.contains(i) { hover = library.albums[i].id }
+            if let n = ProcessInfo.processInfo.environment["SHELF_HOVER"], let i = Int(n), library.albums.indices.contains(i) { pointer.id = library.albums[i].id }
         }
     }
 
@@ -53,25 +56,21 @@ struct AlbumsView: View {
                 RoundedRectangle(cornerRadius: 12).fill(Wood.fill)
                 RoundedRectangle(cornerRadius: 5).fill(Color(white: 0.025))
                     .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 30)
+                ScrollViewReader { proxy in
                 BarScroll(inset: 6) {
-                    LazyVStack(spacing: -7) {   // each sleeve rests on the one behind it
+                    LazyVStack(spacing: -22) {  // each sleeve rests on the one behind it
                         ForEach(Array(albums.enumerated()), id: \.element.id) { i, a in
-                            VStack(spacing: -4) {
-                                if let slot = tabs[a.id] {
-                                    Divider3D(name: a.artist)
-                                        .frame(width: record, alignment: [Alignment.leading, .center, .trailing][slot])
-                                        .padding(.top, 14)
-                                        .zIndex(1)
-                                }
-                                Button { pick(a) } label: { ShelfItem(album: a, width: record, hovered: hover == a.id, dimmed: selected?.id == a.id) }
-                                    .buttonStyle(.plain)
-                                    .onHover { hover = $0 ? a.id : (hover == a.id ? nil : hover) }
-                            }
+                            CrateRow(album: a, width: record, slot: tabs[a.id], dimmed: selected?.id == a.id, pointer: pointer) { pick(a) }
                             .zIndex(Double(i))
+                            .id(a.id)
                         }
                     }
                     .padding(.top, 18).padding(.bottom, 30)
                     .frame(maxWidth: .infinity)
+                }
+                .onAppear {   // show the record the search picked
+                    if case .album(let id) = start { DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) } }
+                }
                 }
                 .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 30)
                 // the front lip of the crate
@@ -93,7 +92,6 @@ struct AlbumsView: View {
         let slide: CGFloat = 0.4                       // how far the record comes out of its sleeve
         let side = max(200, min(420, height * 0.52, (width - 72) / (1 + slide)))
         let column = side * (1 + slide)
-        let shown = selected ?? library.albums.first { $0.id == hover }
         return BarScroll {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
@@ -113,14 +111,7 @@ struct AlbumsView: View {
                             .offset(x: 10 + (vinylOut ? side * slide : 0), y: 10)
                             .id(a.id)
                     }
-                    ZStack {
-                        Rectangle().fill(Color.white.opacity(0.025))
-                        if let a = shown {
-                            Cover(id: a.id, path: a.tracks.first?.path)
-                                .opacity(selected == nil ? 0.55 : 1)
-                                .scaleEffect(selected != nil && !heroIn ? 1.12 : 1)
-                        }
-                    }
+                    CrateSquare(selected: selected, albums: library.albums, heroIn: heroIn, pointer: pointer)
                     .frame(width: side, height: side).clipped()
                     .overlay(Rectangle().stroke(Color.white.opacity(selected == nil ? 0.22 : 0.1)).allowsHitTesting(false))
                     .shadow(color: .black.opacity(selected == nil ? 0 : 0.6), radius: 26, y: 18)
@@ -155,18 +146,6 @@ struct AlbumsView: View {
         .id(selected?.id ?? "")                        // a new record starts at the top
     }
 
-    func nameTag(_ a: Album, width: CGFloat) -> some View {
-        VStack(alignment: .trailing, spacing: 8) {
-            Text(a.title).font(.system(size: 24, weight: .heavy)).textCase(.uppercase).lineLimit(3).minimumScaleFactor(0.7)
-            Text(a.artist).eyebrow().lineLimit(2)
-        }
-        .multilineTextAlignment(.trailing)
-        .frame(maxWidth: width, alignment: .trailing)
-        .padding(14)
-        .background(Color.black.opacity(0.85))         // it can sit over the tracklist
-        .padding(.trailing, 20).padding(.bottom, 12)
-    }
-
     var glow: some View {
         let c: Color = selected.map { AccentStore.color(id: $0.id, image: art.image(for: $0)) } ?? .white
         return RadialGradient(colors: [c.opacity(selected == nil ? 0.06 : 0.26), .clear], center: UnitPoint(x: 0.75, y: 0.35), startRadius: 0, endRadius: 560)
@@ -183,24 +162,118 @@ struct AlbumsView: View {
     }
 }
 
+/// Which record the pointer is over. Only the views that show it watch this.
+@MainActor
+final class CrateHover: ObservableObject {
+    @Published var id: String?
+}
+
+/// One record and, in front of an artist's first one, their name tag.
+struct CrateRow: View {
+    let album: Album
+    let width: CGFloat
+    let slot: Int?                      // which of the three tag positions, if it has a tag
+    let dimmed: Bool
+    @ObservedObject var pointer: CrateHover
+    let pick: () -> Void
+    var body: some View {
+        let over = pointer.id == album.id
+        VStack(spacing: -4) {
+            if let slot {
+                Divider3D(name: album.artist)
+                    .frame(width: width, alignment: [Alignment.leading, .center, .trailing][slot])
+                    .modifier(Lean(width: width))
+                    .frame(height: Lean.height(Divider3D.height, width: width), alignment: .top)
+                    .offset(y: over ? -ShelfItem.lift : 0)     // the tag comes up with its record
+                    .animation(.easeOut(duration: 0.18), value: over)
+                    .padding(.top, 14)
+                    .zIndex(1)
+            }
+            Button(action: pick) { ShelfItem(album: album, width: width, hovered: over, dimmed: dimmed) }
+                .buttonStyle(.plain)
+                .onHover { pointer.id = $0 ? album.id : (pointer.id == album.id ? nil : pointer.id) }
+        }
+    }
+}
+
+/// The square above the tracklist: the pulled record's cover, or a preview of the hovered one.
+struct CrateSquare: View {
+    let selected: Album?
+    let albums: [Album]
+    let heroIn: Bool
+    @ObservedObject var pointer: CrateHover
+    var body: some View {
+        ZStack {
+            Rectangle().fill(Color.white.opacity(0.025))
+            if let a = selected ?? albums.first(where: { $0.id == pointer.id }) {
+                // the preview uses the small picture, so sweeping across the crate decodes nothing
+                Cover(id: a.id, path: a.tracks.first?.path, large: selected != nil)
+                    .overlay { if selected != nil, let t = a.tracks.first { MotionCover(track: t) } }
+                    .opacity(selected == nil ? 0.55 : 1)
+                    .scaleEffect(selected != nil && !heroIn ? 1.12 : 1)
+            }
+        }
+    }
+}
+
+/// The hovered record's title and artist, in the bottom corner.
+struct CrateNameTag: View {
+    @ObservedObject var pointer: CrateHover
+    let albums: [Album]
+    let width: CGFloat
+    var body: some View {
+        if let a = albums.first(where: { $0.id == pointer.id }) {
+            VStack(alignment: .trailing, spacing: 8) {
+                Text(a.title).font(.system(size: 24, weight: .heavy)).textCase(.uppercase).lineLimit(3).minimumScaleFactor(0.7)
+                Text(a.artist).eyebrow().lineLimit(2)
+            }
+            .multilineTextAlignment(.trailing)
+            .frame(maxWidth: width, alignment: .trailing)
+            .padding(14)
+            .background(Color.black.opacity(0.85))         // it can sit over the tracklist
+            .padding(.trailing, 20).padding(.bottom, 12)
+        }
+    }
+}
+
 enum Wood {
     static let fill = LinearGradient(colors: [Color(red: 0.34, green: 0.21, blue: 0.13), Color(red: 0.22, green: 0.13, blue: 0.08), Color(red: 0.29, green: 0.17, blue: 0.1)],
                                      startPoint: .topLeading, endPoint: .bottomTrailing)
 }
 
-/// The little name plate on a walnut stub that splits one artist's records from the next.
+/// Lays something flat back at the same angle as the records, seen from the same distance.
+struct Lean: GeometryEffect {
+    let width: CGFloat          // of a record: it sets the middle and how far away the eye is
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let far = width * Shelf.distance, s = CGFloat(sin(Shelf.theta)) / far
+        var m = ProjectionTransform()
+        m.m21 = width / 2 * s; m.m22 = CGFloat(cos(Shelf.theta)); m.m23 = s
+        return m
+    }
+    /// How tall something `flat` points high looks once laid back.
+    static func height(_ flat: CGFloat, width: CGFloat) -> CGFloat {
+        flat * CGFloat(cos(Shelf.theta)) / (1 + flat * CGFloat(sin(Shelf.theta)) / (width * Shelf.distance))
+    }
+}
+
+/// The name plate on a walnut stub that splits one artist's records from the next.
+/// Drawn standing up, with tall lettering, so it reads once it has been laid back.
 struct Divider3D: View {
+    static let plate: CGFloat = 60, stub: CGFloat = 26
+    static let height = plate + stub
     let name: String
     var body: some View {
         VStack(spacing: 0) {
             Text(name)
-                .font(.system(size: 12, weight: .heavy)).fontWidth(.condensed).textCase(.uppercase).lineLimit(1)
+                .font(.system(size: 21, weight: .heavy)).fontWidth(.condensed).textCase(.uppercase).lineLimit(1)
                 .foregroundStyle(Color.black.opacity(0.85))
-                .padding(.horizontal, 12).frame(minWidth: 90, maxWidth: 190).fixedSize(horizontal: true, vertical: false)
-                .frame(height: 24)
+                .scaleEffect(x: 1, y: 2.1)
+                .padding(.horizontal, 16).frame(minWidth: 110, maxWidth: 300).fixedSize(horizontal: true, vertical: false)
+                .frame(height: Self.plate)
                 .background(LinearGradient(colors: [Color(white: 0.93), Color(white: 0.72)], startPoint: .top, endPoint: .bottom))
-                .clipShape(RoundedRectangle(cornerRadius: 2))
-            Rectangle().fill(Wood.fill).frame(width: 64, height: 10)
+                .clipShape(RoundedRectangle(cornerRadius: 3))
+            Rectangle().fill(Wood.fill).frame(width: 90, height: Self.stub)
         }
         .shadow(color: .black.opacity(0.6), radius: 3, y: 2)
         .padding(.horizontal, 18)
@@ -233,14 +306,15 @@ struct TrackRow: View {
 enum Shelf {
     static let artWidth: CGFloat = 640              // the leaning art is rendered at this width and resized
     // The cover leans back 72° under its title bar (90° would be flat), seen from three cover-widths away.
-    private static let theta = 72.0 * Double.pi / 180
-    private static let distance = 3.0
+    static let theta = 72.0 * Double.pi / 180
+    static let distance = 3.0
     static let farScale = CGFloat(distance / (distance + sin(theta)))
     static func artHeight(_ width: CGFloat) -> CGFloat { (width * CGFloat(cos(theta)) * farScale).rounded() }
 }
 
 /// One record in the crate: the leaning cover with the pale edge of its sleeve.
 struct ShelfItem: View {
+    static let lift: CGFloat = 10
     let album: Album
     let width: CGFloat
     let hovered: Bool
@@ -250,21 +324,22 @@ struct ShelfItem: View {
             Rectangle().fill(Color(red: 0.86, green: 0.83, blue: 0.77)).frame(width: width, height: 2)
             TiltedCover(id: album.id, path: album.tracks.first?.path, width: width)
         }
-        .shadow(color: .black.opacity(0.7), radius: 4, y: -3)
-        .brightness(hovered ? 0.12 : 0)
-        .opacity(dimmed ? 0.35 : 1)
-        .offset(y: hovered ? -10 : 0)                   // pulled up out of the crate
+        .background(alignment: .top) {
+            LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom).frame(height: 8).offset(y: -8)
+        }
+        .brightness(dimmed ? -0.45 : hovered ? 0.12 : 0)   // darkened, not see-through: sleeves overlap
+        .offset(y: hovered ? -Self.lift : 0)            // pulled up out of the crate
         .animation(.easeOut(duration: 0.18), value: hovered)
         .contentShape(Rectangle())
         .accessibilityLabel("\(album.title) by \(album.artist)")
     }
 }
 
-struct VinylDisc: View {
-    let album: Album
+/// Grooves, a label made from the cover, and the spindle hole.
+struct VinylFace: View {
+    let id: String
+    let path: String?
     let size: CGFloat
-    @State private var angle = 0.0
-    @AppStorage("animateArt") private var animate = true
     var body: some View {
         ZStack {
             Circle().fill(AngularGradient(colors: [Color(white: 0.06), Color(white: 0.2), Color(white: 0.06), Color(white: 0.06), Color(white: 0.2), Color(white: 0.06)], center: .center))
@@ -275,10 +350,20 @@ struct VinylDisc: View {
                     r += 3
                 }
             }
-            Cover(id: album.id, path: album.tracks.first?.path).frame(width: size * 0.36, height: size * 0.36).clipShape(Circle())
+            Cover(id: id, path: path).frame(width: size * 0.36, height: size * 0.36).clipShape(Circle())
             Circle().fill(Color(white: 0.04)).frame(width: size * 0.035, height: size * 0.035)
         }
         .frame(width: size, height: size)
+    }
+}
+
+struct VinylDisc: View {
+    let album: Album
+    let size: CGFloat
+    @State private var angle = 0.0
+    @AppStorage("animateArt") private var animate = true
+    var body: some View {
+        VinylFace(id: album.id, path: album.tracks.first?.path, size: size)
         .shadow(color: .black.opacity(0.6), radius: 24, y: 16)
         .rotationEffect(.degrees(angle))
         .onAppear { if animate { withAnimation(.linear(duration: 6).repeatForever(autoreverses: false)) { angle = 360 } } }
@@ -295,7 +380,7 @@ struct TiltedCover: View {
     var body: some View {
         let _ = art.tick
         Group {
-            if let img = TiltArt.image(id: id, source: art.image(id: id, path: path)) {
+            if let img = art.leaned(id: id, path: path) {
                 Image(nsImage: img).resizable()
             } else {
                 Trapezoid(farScale: Shelf.farScale).fill(LinearGradient(colors: placeholderColors(id), startPoint: .top, endPoint: .bottom))
@@ -314,36 +399,5 @@ struct Trapezoid: Shape {
             p.addLine(to: CGPoint(x: r.maxX - inset, y: r.maxY)); p.addLine(to: CGPoint(x: r.minX + inset, y: r.maxY))
             p.closeSubpath()
         }
-    }
-}
-
-@MainActor
-enum TiltArt {
-    private static let cache = NSCache<NSString, NSImage>()
-    private static let context = CIContext()
-
-    static func image(id: String, source: NSImage?) -> NSImage? {
-        if let hit = cache.object(forKey: id as NSString) { return hit }
-        guard let cg = source?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let w = Int(Shelf.artWidth) * 2, h = Int(Shelf.artHeight(Shelf.artWidth)) * 2
-        // Shrink most of the way with good filtering first, so the steep lean doesn't shimmer.
-        let tall = h * 3
-        guard let flat = CGContext(data: nil, width: w, height: tall, bitsPerComponent: 8, bytesPerRow: 0,
-                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        flat.interpolationQuality = .high
-        flat.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: tall))
-        let shade = [CGColor(gray: 0, alpha: 0.55), CGColor(gray: 0, alpha: 0)] as CFArray
-        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(), colors: shade, locations: [0, 1]) {
-            flat.drawLinearGradient(g, start: .zero, end: CGPoint(x: 0, y: tall), options: [])
-        }
-        guard let squashed = flat.makeImage() else { return nil }
-        let inset = CGFloat(w) * (1 - Shelf.farScale) / 2
-        let leaned = CIImage(cgImage: squashed).applyingFilter("CIPerspectiveTransform", parameters: [
-            "inputTopLeft": CIVector(x: 0, y: CGFloat(h)), "inputTopRight": CIVector(x: CGFloat(w), y: CGFloat(h)),
-            "inputBottomRight": CIVector(x: CGFloat(w) - inset, y: 0), "inputBottomLeft": CIVector(x: inset, y: 0)])
-        guard let out = context.createCGImage(leaned, from: CGRect(x: 0, y: 0, width: w, height: h)) else { return nil }
-        let img = NSImage(cgImage: out, size: NSSize(width: Shelf.artWidth, height: Shelf.artHeight(Shelf.artWidth)))
-        cache.setObject(img, forKey: id as NSString)
-        return img
     }
 }

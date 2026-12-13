@@ -2,20 +2,26 @@ import Foundation
 import AppKit
 import SwiftUI
 
-/// Artist photos (Deezer public API) and short bios (Wikipedia). Only artist names are sent.
+/// Artist photos (TheAudioDB, then Deezer, then Wikipedia) and short bios (Wikipedia). Only artist names are sent.
 @MainActor
 final class OnlineArt: ObservableObject {
     static let shared = OnlineArt()
     @Published var tick = 0
     private var mem: [String: NSImage] = [:]
-    private var misses: Set<String> = []
-    private var loading: Set<String> = []
-    private(set) var bios: [String: String] = [:]
+    private var seen: Set<String> = []
+    private var queue: [String] = []          // artists still to be looked up
+    private var hurried: Set<String> = []     // already moved to the front because they are on screen
+    private var working = false
+    private var nextAudioDB = Date.distantPast
+    private(set) var bios: [String: String] = OnlineArt.savedBios()
     private var bioLoading: Set<String> = []
-    private let dir: URL = {
-        let d = Library.supportDir.appendingPathComponent("artists")
+    private var unanswered: Set<String> = []   // bios that got no reply, so aren't saved as "none"
+    private let dir = OnlineArt.folder("artists")     // bios, and the pictures of the first version
+    private let photos = OnlineArt.folder("photos")
+    private static func folder(_ name: String) -> URL {
+        let d = Library.supportDir.appendingPathComponent(name)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true); return d
-    }()
+    }
     var enabled: Bool { UserDefaults.standard.object(forKey: "onlineLookups") as? Bool ?? true }
 
     private static let session: URLSession = {
@@ -25,36 +31,150 @@ final class OnlineArt: ObservableObject {
         return URLSession(configuration: c)
     }()
 
+    /// The artist's picture, if there is one yet. Whoever is on screen is looked up first.
     func image(for name: String) -> NSImage? {
-        if let m = mem[name] { return m }
-        let f = dir.appendingPathComponent(stableKey(name) + ".jpg")
-        if let img = NSImage(contentsOf: f) { mem[name] = img; return img }
-        guard enabled, !misses.contains(name), !loading.contains(name), name != "Unknown Artist" else { return nil }
-        loading.insert(name)
-        Task {
-            var found: NSImage?
-            if let q = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-               let url = URL(string: "https://api.deezer.com/search/artist?q=\(q)&limit=5"),
-               let (data, _) = try? await Self.session.data(from: url),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let arr = json["data"] as? [[String: Any]] {
-                let want = name.lowercased()
-                let hit = arr.first { ($0["name"] as? String)?.lowercased() == want } ?? arr.first { ($0["name"] as? String)?.lowercased().contains(want) == true }
-                if let h = hit, let pic = (h["picture_xl"] ?? h["picture_big"]) as? String, let pu = URL(string: pic),
-                   let (img, _) = try? await Self.session.data(from: pu), let ni = NSImage(data: img) {
-                    found = ni; try? img.write(to: f)
-                }
-            }
-            if let found { mem[name] = found } else { misses.insert(name) }
-            loading.remove(name); tick += 1
+        if !seen.contains(name) {
+            seen.insert(name); queue.insert(name, at: 0); hurried.insert(name)
+            DispatchQueue.main.async { self.work() }
+        } else if !hurried.contains(name), let i = queue.firstIndex(of: name) {
+            queue.remove(at: i); queue.insert(name, at: 0); hurried.insert(name)
+        } else if !queue.isEmpty, !working {
+            DispatchQueue.main.async { self.work() }
         }
-        return nil
+        return mem[name]
+    }
+
+    /// Once the library is known: read every saved photo into memory, then look up the ones missing.
+    func prepare(_ names: [String]) {
+        let new = names.filter { !seen.contains($0) }
+        guard !new.isEmpty else { return }
+        new.forEach { seen.insert($0) }
+        Task {
+            for (i, name) in new.enumerated() {
+                if let img = await saved(name, in: photos) { mem[name] = img }
+                else if !FileManager.default.fileExists(atPath: file(name, "none").path) {
+                    if let old = await saved(name, in: dir) { mem[name] = old }     // shown until a better one arrives
+                    queue.append(name)
+                }
+                if i % 12 == 11 { tick += 1 }
+            }
+            tick += 1
+            work()
+        }
+    }
+
+    private func file(_ name: String, _ type: String) -> URL { photos.appendingPathComponent(stableKey(name) + "." + type) }
+
+    private func saved(_ name: String, in folder: URL) async -> NSImage? {
+        let f = folder.appendingPathComponent(stableKey(name) + ".jpg")
+        let cg = await Task.detached(priority: .userInitiated) { Artwork.decode(f, max: 720).map(Artwork.ready) }.value
+        return cg.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
+    }
+
+    /// Looks artists up one at a time, to go easy on the free services.
+    private func work() {
+        guard !working, enabled, !queue.isEmpty else { return }
+        working = true
+        Task {
+            while enabled, !queue.isEmpty {
+                await fetch(queue.removeFirst())
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+            working = false
+        }
+    }
+
+    private func fetch(_ name: String) async {
+        if let img = await saved(name, in: photos) { mem[name] = img; tick += 1; return }
+        guard name != "Unknown Artist", !FileManager.default.fileExists(atPath: file(name, "none").path) else { return }
+        var allAnswered = true
+        for source in [fromAudioDB, fromDeezer, fromWikipedia] {
+            let (picture, answered) = await source(name)
+            allAnswered = allAnswered && answered
+            guard let picture, let (data, _) = try? await Self.session.data(from: picture), let cg = Artwork.decode(data, max: 720),
+                  let jpg = NSBitmapImageRep(cgImage: cg).representation(using: .jpeg, properties: [.compressionFactor: 0.88]) else { continue }
+            try? jpg.write(to: file(name, "jpg"), options: .atomic)
+            let shown = Artwork.ready(cg)
+            mem[name] = NSImage(cgImage: shown, size: NSSize(width: cg.width, height: cg.height)); tick += 1
+            return
+        }
+        // Nobody has this artist. Remember that, unless a service simply couldn't be reached.
+        if allAnswered { try? Data().write(to: file(name, "none")); mem[name] = nil; tick += 1 }
+    }
+
+    // Each source gives back a picture's address, and whether it could be asked at all.
+    // Only an artist of exactly the same name counts: a near match is usually somebody else.
+
+    private func fromAudioDB(_ name: String) async -> (URL?, Bool) {
+        let wait = nextAudioDB.timeIntervalSinceNow        // its free service allows 30 questions a minute
+        nextAudioDB = max(Date(), nextAudioDB).addingTimeInterval(2.1)
+        if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+        guard let json = await ask("https://www.theaudiodb.com/api/v1/json/123/search.php", ["s": name]) else { return (nil, false) }
+        let hit = (json["artists"] as? [[String: Any]])?.first { same($0["strArtist"], name) && ($0["strArtistThumb"] as? String)?.isEmpty == false }
+        return ((hit?["strArtistThumb"] as? String).flatMap(URL.init), true)
+    }
+
+    private func fromDeezer(_ name: String) async -> (URL?, Bool) {
+        guard let json = await ask("https://api.deezer.com/search/artist", ["q": name, "limit": "25"]),
+              let found = json["data"] as? [[String: Any]] else { return (nil, false) }
+        // several people share a name; take the one most people follow, and skip the blank silhouette
+        let hit = found.filter { same($0["name"], name) && ($0["picture_xl"] as? String)?.contains("/artist//") == false }
+            .max { ($0["nb_fan"] as? Int ?? 0) < ($1["nb_fan"] as? Int ?? 0) }
+        return ((hit?["picture_xl"] as? String).flatMap(URL.init), true)
+    }
+
+    private func fromWikipedia(_ name: String) async -> (URL?, Bool) {
+        let (page, answered) = await wikipedia(name)
+        let picture = (page?["originalimage"] as? [String: Any])?["source"] as? String
+        return (picture.flatMap(URL.init), answered)
+    }
+
+    private func same(_ found: Any?, _ wanted: String) -> Bool {
+        func plain(_ s: String) -> String {
+            String(s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                .replacingOccurrences(of: "&", with: "and").filter { $0.isLetter || $0.isNumber })
+        }
+        return (found as? String).map { plain($0) == plain(wanted) } ?? false
+    }
+
+    private func ask(_ address: String, _ query: [String: String]) async -> [String: Any]? {
+        guard var parts = URLComponents(string: address) else { return nil }
+        parts.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = parts.url, let (data, resp) = try? await Self.session.data(from: url), (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    /// The Wikipedia summary of a musician of this name.
+    private func wikipedia(_ name: String) async -> (page: [String: Any]?, answered: Bool) {
+        var answered = false
+        for title in [name, name + " (band)", name + " (musician)", name + " (singer)", name + " (rapper)"] {
+            guard let t = title.replacingOccurrences(of: " ", with: "_").addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))),
+                  let url = URL(string: "https://en.wikipedia.org/api/rest_v1/page/summary/\(t)"),
+                  let (data, resp) = try? await Self.session.data(from: url), let code = (resp as? HTTPURLResponse)?.statusCode else { continue }
+            if code == 200 || code == 404 { answered = true }
+            guard code == 200,
+                  let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (j["type"] as? String) == "standard", let ex = j["extract"] as? String else { continue }
+            let blob = ((j["description"] as? String) ?? "") + " " + ex
+            let words = ["singer", "band", "musician", "rapper", "producer", "duo", "composer", "vocalist", "songwriter", "DJ", "group"]
+            if words.contains(where: { blob.localizedCaseInsensitiveContains($0) }) { return (j, true) }
+        }
+        return (nil, answered)
+    }
+
+    private nonisolated static func biosFile() -> URL { Library.supportDir.appendingPathComponent("artists/bios.json") }
+    private nonisolated static func savedBios() -> [String: String] {
+        (try? Data(contentsOf: biosFile())).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
     }
 
     /// Forget downloaded photos and bios; they are fetched again when next shown.
     func clear() {
-        mem = [:]; misses = []; bios = [:]
-        for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] { try? FileManager.default.removeItem(at: f) }
+        mem = [:]; bios = [:]; unanswered = []; seen = []; queue = []; hurried = []
+        for f in [dir, photos].flatMap({ (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }) {
+            try? FileManager.default.removeItem(at: f)
+        }
+        Listeners.shared.reset()
         tick += 1
     }
 
@@ -63,18 +183,11 @@ final class OnlineArt: ObservableObject {
         guard enabled, !bioLoading.contains(name), name != "Unknown Artist" else { return nil }
         bioLoading.insert(name)
         Task {
-            var text = ""
-            for title in [name, name + " (band)", name + " (musician)", name + " (singer)"] {
-                guard let t = title.replacingOccurrences(of: " ", with: "_").addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-                      let url = URL(string: "https://en.wikipedia.org/api/rest_v1/page/summary/\(t)"),
-                      let (data, resp) = try? await Self.session.data(from: url), (resp as? HTTPURLResponse)?.statusCode == 200,
-                      let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      (j["type"] as? String) == "standard", let ex = j["extract"] as? String else { continue }
-                let blob = ((j["description"] as? String) ?? "") + " " + ex
-                let words = ["singer", "band", "musician", "rapper", "producer", "duo", "composer", "vocalist", "songwriter", "DJ", "group"]
-                if words.contains(where: { blob.localizedCaseInsensitiveContains($0) }) { text = ex; break }
-            }
+            let (page, answered) = await wikipedia(name)
+            let text = page?["extract"] as? String ?? ""
             bios[name] = text; bioLoading.remove(name); tick += 1
+            if answered { try? JSONEncoder().encode(bios.filter { !unanswered.contains($0.key) }).write(to: Self.biosFile(), options: .atomic) }
+            else { unanswered.insert(name) }
         }
         return nil
     }

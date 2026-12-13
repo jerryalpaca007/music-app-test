@@ -59,10 +59,11 @@ struct Cover: View {
     @EnvironmentObject var art: Artwork
     let id: String
     let path: String?
+    var large = false                   // shown big enough to need the full picture
     var body: some View {
         let _ = art.tick
         Color.clear.overlay {
-            if let img = art.image(id: id, path: path) {
+            if let img = large ? art.full(id: id, path: path) : art.image(id: id, path: path) {
                 Image(nsImage: img).resizable().scaledToFill().allowsHitTesting(false)
             } else {
                 LinearGradient(colors: placeholderColors(id), startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -230,11 +231,14 @@ struct BarScroll<Content: View>: View {
 /// including the trackpad's glide, then says when it has stopped.
 struct TrackpadSwipe: NSViewRepresentable {
     var active = true
+    var stuck: () -> Bool = { false }      // pushed past the end of a row, with nowhere to go
     var changed: (CGSize) -> Void
     var ended: () -> Void
 
     final class Catcher: NSView {
         var active = true
+        var stuck: () -> Bool = { false }
+        private var spent = false       // this swipe is over; ignore the rest of its coasting
         var changed: (CGSize) -> Void = { _ in }
         var ended: () -> Void = {}
         private var monitor: Any?
@@ -251,23 +255,35 @@ struct TrackpadSwipe: NSViewRepresentable {
                 guard let self, self.active, e.window === self.window,
                       self.bounds.contains(self.convert(e.locationInWindow, from: nil)) else { return e }
                 // a mouse wheel moves in notches and only one way, so it counts as sideways
-                if e.hasPreciseScrollingDeltas { self.feed(e.scrollingDeltaX, e.scrollingDeltaY) }
+                if e.hasPreciseScrollingDeltas { self.feed(e.scrollingDeltaX, e.scrollingDeltaY, coasting: !e.momentumPhase.isEmpty) }
                 else { self.feed((e.scrollingDeltaX + e.scrollingDeltaY) * 40, 0) }
+                // fingers lifted while pulled past the end: go back now, not after the coasting
+                if (e.phase.contains(.ended) || e.phase.contains(.cancelled)) && self.stuck() { self.finish() }
                 return nil
             }
         }
 
-        func feed(_ dx: CGFloat, _ dy: CGFloat) {
+        func feed(_ dx: CGFloat, _ dy: CGFloat, coasting: Bool = false) {
+            if coasting && spent { return }
             guard dx != 0 || dy != 0 else { return }
+            spent = false
             total.width += dx; total.height += dy
             changed(total)
+            if coasting && stuck() { finish(); return }
             stop?.cancel()
             let work = DispatchWorkItem { [weak self] in self?.total = .zero; self?.ended() }
             stop = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
         }
+
+        private func finish() {
+            stop?.cancel()
+            spent = true
+            total = .zero
+            ended()
+        }
     }
 
     func makeNSView(context: Context) -> Catcher { let v = Catcher(); updateNSView(v, context: context); return v }
-    func updateNSView(_ v: Catcher, context: Context) { v.active = active; v.changed = changed; v.ended = ended }
+    func updateNSView(_ v: Catcher, context: Context) { v.active = active; v.stuck = stuck; v.changed = changed; v.ended = ended }
 }

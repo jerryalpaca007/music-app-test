@@ -14,28 +14,25 @@ struct ShelfApp: App {
                 .environmentObject(artwork).environmentObject(online).environmentObject(player.clock)
                 .frame(minWidth: 1120, minHeight: 720)
                 .onAppear {
+                    StatusMenu.shared.install(player: player) { [library, player, artwork, online] in
+                        AnyView(MiniPlayerView().environmentObject(library).environmentObject(player)
+                            .environmentObject(artwork).environmentObject(online).environmentObject(player.clock))
+                    }
                     Snapshot.runIfRequested(library: library, player: player)
                 }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 800)
-
-        MenuBarExtra {
-            MiniPlayerView()
-                .environmentObject(library).environmentObject(player).environmentObject(artwork).environmentObject(player.clock)
-        } label: {
-            Image(systemName: player.isPlaying ? "opticaldisc.fill" : "opticaldisc")
-        }
-        .menuBarExtraStyle(.window)
     }
 }
 
 enum Section: String, CaseIterable, Identifiable {
-    case albums = "Albums", artists = "Artists", genres = "Genres", tracks = "Tracks", settings = "Settings"
-    static let pages: [Section] = [.albums, .artists, .genres, .tracks]
+    case search = "Search", albums = "Albums", artists = "Artists", genres = "Genres", tracks = "Tracks", settings = "Settings"
+    static let pages: [Section] = [.search, .albums, .artists, .genres, .tracks]
     var id: String { rawValue }
     var icon: String {
         switch self {
+        case .search: return "magnifyingglass"
         case .albums: return "opticaldisc"
         case .artists: return "music.mic"
         case .genres: return "slider.vertical.3"
@@ -50,19 +47,23 @@ struct RootView: View {
     @EnvironmentObject var art: Artwork
     @State private var section: Section = Section(rawValue: ProcessInfo.processInfo.environment["SHELF_SECTION"] ?? "") ?? .albums
     @State private var showPlayer = false
+    @State private var query = ""           // what is typed on the search page
+    @State private var target: Jump?        // what the search asked the page to show
+    @State private var visit = 0            // goes up so that the page starts afresh on that
 
     var body: some View {
         ZStack {
             Theme.bg.ignoresSafeArea()
             HStack(spacing: 0) {
-                Sidebar(section: $section).zIndex(2)
+                Sidebar(section: Binding(get: { section }, set: { target = nil; section = $0 })).zIndex(2)
                 VStack(spacing: 0) {
                     GeometryReader { g in
                         Group {
                             switch section {
-                            case .albums: AlbumsView()
-                            case .artists: ArtistsView()
-                            case .genres: GenresView()
+                            case .search: SearchView(query: $query, open: go)
+                            case .albums: AlbumsView(start: target)
+                            case .artists: ArtistsView(start: target)
+                            case .genres: GenresView(start: target)
                             case .tracks: TracksView()
                             case .settings: SettingsView()
                             }
@@ -70,6 +71,7 @@ struct RootView: View {
                         .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
                         .clipped()
                         .contentShape(Rectangle())
+                        .id(visit)
                     }
                     PlayerBar(open: { withAnimation(.easeInOut(duration: 0.35)) { showPlayer = true } }).zIndex(2)
                 }
@@ -90,6 +92,14 @@ struct RootView: View {
         .onChange(of: art.tick) { _ in }        // artwork arriving late recolours the accent
         .ignoresSafeArea()
         .onReceive(NotificationCenter.default.publisher(for: .openNowPlaying)) { _ in showPlayer = true }
+        .background {
+            Button("Find") { showPlayer = false; section = .search; visit += 1 }.keyboardShortcut("f").opacity(0).accessibilityHidden(true)
+        }
+    }
+
+    private func go(_ jump: Jump) {
+        switch jump { case .album: section = .albums; case .artist: section = .artists; case .genre: section = .genres }
+        target = jump; visit += 1
     }
 }
 extension Notification.Name { static let openNowPlaying = Notification.Name("openNowPlaying") }
@@ -98,10 +108,11 @@ struct Sidebar: View {
     @Binding var section: Section
     @Environment(\.accent) private var accent
     @EnvironmentObject var library: Library
+    @EnvironmentObject var art: Artwork
 
     var body: some View {
         VStack(spacing: 0) {
-            Spacer().frame(height: 64)
+            Spacer().frame(height: 44)
             ForEach(Section.pages) { s in
                 Button { section = s } label: {
                     VStack(spacing: 7) {
@@ -118,6 +129,10 @@ struct Sidebar: View {
             Spacer()
             if library.scanning {
                 Text("\(library.scanDone)/\(library.scanTotal)").font(.system(size: 9, design: .monospaced)).foregroundStyle(Theme.dim).padding(.bottom, 6)
+            }
+            if let made = art.progress {
+                VStack(spacing: 3) { Text("Saving art"); Text(made) }
+                    .font(.system(size: 9, design: .monospaced)).foregroundStyle(Theme.dim).padding(.bottom, 6)
             }
             Button { section = .settings } label: {
                 Image(systemName: section == .settings ? "gearshape.fill" : "gearshape").font(.system(size: 18))

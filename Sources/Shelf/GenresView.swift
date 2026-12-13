@@ -69,6 +69,7 @@ struct GenreArt: View {
 }
 
 struct GenresView: View {
+    var start: Jump? = nil
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @EnvironmentObject var art: Artwork
@@ -82,7 +83,8 @@ struct GenresView: View {
     var body: some View {
         let genres = library.genres
         GeometryReader { geo in
-            let height = max(360, min(580, geo.size.height - 190))
+            // as tall as the page allows, unless the window is too narrow for a card that wide
+            let height = max(320, min(geo.size.height - 170, geo.size.width * 0.5 / 0.68))
             let card = CGSize(width: (height * 0.68).rounded(), height: height)
             let step = card.width * 0.9
             ZStack {
@@ -114,14 +116,14 @@ struct GenresView: View {
                     .contentShape(Rectangle())
                     .offset(y: -20)
                     .highPriorityGesture(drag(step: step, count: genres.count))
-                    .background(TrackpadSwipe(active: enabled, changed: { move($0.width, step: step, count: genres.count) }, ended: { release(step: step, count: genres.count) }))
-                    // the big name, inverted against whatever card is behind it; it sits below the icons
+                    .background(TrackpadSwipe(active: enabled, stuck: { (sel == genres.count - 1 && slide < 0) || (sel == 0 && slide > 0) }, changed: { move($0.width, step: step, count: genres.count) }, ended: { release(step: step, count: genres.count) }))
+                    // the big name lies right over the centred icon, so the two invert each other where they cross
                     VStack(spacing: -height * 0.03) {
                         Text(g.name)
                         Text(String(format: "%02d", chosen + 1))
                     }
                     .font(.system(size: height * 0.17, weight: .heavy)).textCase(.uppercase).lineLimit(1).minimumScaleFactor(0.4)
-                    .foregroundStyle(.white).padding(.horizontal, 30).offset(y: height * 0.14 - 20)
+                    .foregroundStyle(.white).padding(.horizontal, 30).offset(y: -20)
                     .blendMode(.difference)
                     .opacity(flipped ? 0 : 1)                  // the card's back has its own text
                     .allowsHitTesting(false)
@@ -139,6 +141,9 @@ struct GenresView: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .clipped()
+        .onAppear {
+            if case .genre(let id) = start, let i = library.genres.firstIndex(where: { $0.id == id }) { sel = i; opened = id }
+        }
     }
 
     func go(by n: Int, count: Int) {
@@ -203,7 +208,7 @@ struct GenreCard: View {
             .brightness(front ? 0 : -0.35)
     }
 
-    /// The icon sits at the same place and size on every card, chosen or not.
+    /// The icon sits in the middle of every card, chosen or not.
     var face: some View {
         Button(action: tap) {
             ZStack(alignment: .topLeading) {
@@ -212,7 +217,7 @@ struct GenreCard: View {
                 Text(String(format: "%02d", index + 1)).font(.system(size: 13, weight: .bold)).padding(18)
                 Image(systemName: genreIcon(genre.name)).font(.system(size: size.height * 0.17))
                     .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
-                    .position(x: size.width / 2, y: size.height * 0.3)
+                    .position(x: size.width / 2, y: size.height / 2)
                 VStack(alignment: .leading, spacing: 6) {
                     if !front { Text(genre.name).font(.system(size: 26, weight: .heavy)).textCase(.uppercase).lineLimit(2).minimumScaleFactor(0.6) }
                     Text("\(genre.tracks.count) track\(genre.tracks.count == 1 ? "" : "s")").font(.system(size: 11)).tracking(1.6).textCase(.uppercase).opacity(0.75)

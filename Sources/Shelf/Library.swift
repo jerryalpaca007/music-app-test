@@ -51,6 +51,8 @@ final class Library: ObservableObject {
         }
         al.sort { ($0.artist.lowercased(), $0.title.lowercased()) < ($1.artist.lowercased(), $1.title.lowercased()) }
         albums = al
+        Artwork.shared.prepare(al)
+        OnlineArt.shared.prepare(Array(Set(al.map(\.artist))).sorted())
         artists = Dictionary(grouping: al, by: { $0.artist }).map { Artist(id: $0.key, name: $0.key, albums: $0.value) }
             .sorted { $0.name.lowercased() < $1.name.lowercased() }
         genres = Dictionary(grouping: t, by: { $0.genre.isEmpty ? "Unknown" : $0.genre }).map { Genre(id: $0.key, name: $0.key, tracks: $0.value) }
@@ -118,75 +120,5 @@ enum Scanner {
                      year: String((meta["DATE"] ?? meta["YEAR"] ?? "").prefix(4)),
                      trackNo: num(meta["TRACKNUMBER"]), discNo: num(meta["DISCNUMBER"]),
                      duration: dur, sampleRate: sr, bitDepth: depth)
-    }
-}
-
-/// Embedded cover art, cached on disk and in memory.
-@MainActor
-final class Artwork: ObservableObject {
-    static let shared = Artwork()
-    private var mem: [String: NSImage] = [:]
-    private var loading: Set<String> = []
-    @Published var tick = 0
-    private let dir: URL = {
-        let d = Library.supportDir.appendingPathComponent("covers")
-        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true); return d
-    }()
-
-    func image(for album: Album) -> NSImage? { image(id: album.id, path: album.tracks.first?.path) }
-    func image(for track: Track) -> NSImage? { image(id: track.albumID, path: track.path) }
-
-    func image(id: String, path: String?) -> NSImage? {
-        if let m = mem[id] { return m }
-        let f = dir.appendingPathComponent(stableKey(id) + ".jpg")
-        if let img = NSImage(contentsOf: f) { mem[id] = img; return img }
-        guard let path, !loading.contains(id) else { return nil }
-        loading.insert(id)
-        Task.detached(priority: .utility) { [weak self] in
-            let data = await Artwork.extract(path)
-            await MainActor.run {
-                guard let self else { return }
-                if let data, let img = NSImage(data: data) {
-                    let small = Artwork.downscale(img, max: 700)
-                    if let tiff = small.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
-                       let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) { try? jpg.write(to: f) }
-                    self.mem[id] = small
-                }
-                self.loading.remove(id); self.tick += 1
-            }
-        }
-        return nil
-    }
-
-    nonisolated static func extract(_ path: String) async -> Data? {
-        let asset = AVURLAsset(url: URL(fileURLWithPath: path))
-        guard let fmts = try? await asset.load(.availableMetadataFormats) else { return nil }
-        for f in fmts {
-            for i in (try? await asset.loadMetadata(for: f)) ?? [] where i.identifier?.rawValue.hasSuffix("METADATA_BLOCK_PICTURE") == true || i.commonKey == .commonKeyArtwork {
-                if let d = try? await i.load(.dataValue) {
-                    if NSImage(data: d) != nil { return d }
-                    if let img = parseFlacPicture(d) { return img }
-                }
-            }
-        }
-        return nil
-    }
-    /// FLAC picture block: type, mime, desc, w,h,depth,colors, data (all big-endian u32 lengths).
-    nonisolated static func parseFlacPicture(_ d: Data) -> Data? {
-        var o = 0
-        func u32() -> Int? { guard o + 4 <= d.count else { return nil }; let v = d[o..<o+4].reduce(0) { ($0 << 8) | Int($1) }; o += 4; return v }
-        guard u32() != nil, let ml = u32() else { return nil }; o += ml
-        guard let dl = u32() else { return nil }; o += dl
-        for _ in 0..<4 { guard u32() != nil else { return nil } }
-        guard let n = u32(), o + n <= d.count else { return nil }
-        return d.subdata(in: o..<o+n)
-    }
-    nonisolated static func downscale(_ img: NSImage, max m: CGFloat) -> NSImage {
-        let s = img.size; let r = min(1, m / Swift.max(s.width, s.height))
-        if r >= 1 { return img }
-        let ns = NSSize(width: s.width * r, height: s.height * r)
-        let out = NSImage(size: ns); out.lockFocus()
-        img.draw(in: NSRect(origin: .zero, size: ns), from: .zero, operation: .copy, fraction: 1); out.unlockFocus()
-        return out
     }
 }

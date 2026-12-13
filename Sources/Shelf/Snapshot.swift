@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Test driver, off unless SHELF_SCRIPT is set. Runs the app invisibly and muted, sends real
 /// mouse events to its own window, and saves screenshots.
-/// Script commands, separated by ";": size W H | wait S | click X Y | drag X Y X2 Y2 | swipe X Y DX DY | move X Y | play | state | cpu S | faint | shot PATH | snap PATH | mini PATH | scroll F | esc
+/// Script commands, separated by ";": size W H | wait S | click X Y | drag X Y X2 Y2 | swipe X Y DX DY | flick X Y DX DY | bench scroll|spin STEP | move X Y | play | state | cpu S | faint | shot PATH | snap PATH | mini PATH | menu PATH | scroll F | esc | type TEXT | key return,down,up,cmdf
 /// Coordinates are window points measured from the top left.
 @MainActor
 enum Snapshot {
@@ -51,6 +51,28 @@ enum Snapshot {
                     let point = NSPoint(x: n[0], y: v.bounds.height - n[1])
                     guard let c = catchers(in: v).first(where: { $0.bounds.contains($0.convert(point, from: nil)) }) else { print("no swipe view here"); break }
                     for _ in 1...10 { c.feed(n[2] / 10, n[3] / 10); try? await Task.sleep(nanoseconds: 16_000_000) }
+                case "bench":   // "bench scroll STEP" or "bench spin STEP": 180 frames, and how long each kept the app busy
+                    let spin = rest.hasPrefix("spin"), hover = rest.hasPrefix("hover"), by = n.last ?? 12
+                    let list = scrollViews(in: v).filter { $0.documentView != nil }.max { $0.documentView!.frame.height < $1.documentView!.frame.height }
+                    let catcher = catchers(in: v).first
+                    var late: [Double] = []
+                    let used = cpuSeconds()
+                    for i in 1...180 {
+                        let t0 = CFAbsoluteTimeGetCurrent()
+                        if hover { if i % 3 == 0 { NotificationCenter.default.post(name: .init("benchHover"), object: i / 3) } }
+                        else if spin { catcher?.feed(-by, 0) }
+                        else if let list { list.contentView.scroll(to: NSPoint(x: 0, y: by * Double(i))); list.reflectScrolledClipView(list.contentView) }
+                        try? await Task.sleep(nanoseconds: 16_000_000)
+                        late.append((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+                    }
+                    late.sort()
+                    print(String(format: "bench %@: median %.0f ms, 95th %.0f ms, worst %.0f ms, over 33 ms %d/180, cpu %.0f ms a frame",
+                                 hover ? "hover" : spin ? "spin" : "scroll", late[90], late[171], late[179], late.filter { $0 > 33 }.count, (cpuSeconds() - used) / 180 * 1000))
+                case "flick":   // a swipe, then the trackpad's coasting, which carries on while the script does
+                    let at = NSPoint(x: n[0], y: v.bounds.height - n[1])
+                    guard let c = catchers(in: v).first(where: { $0.bounds.contains($0.convert(at, from: nil)) }) else { print("no swipe view here"); break }
+                    for _ in 1...10 { c.feed(n[2] / 10, n[3] / 10); try? await Task.sleep(nanoseconds: 16_000_000) }
+                    Task { @MainActor in for _ in 1...300 { c.feed(n[2] / 60, n[3] / 60, coasting: true); try? await Task.sleep(nanoseconds: 16_000_000) } }
                 case "move": send([.mouseMoved], x: n[0], y: n[1], to: w, height: v.bounds.height)
                 case "play":
                     let a = library.albums.first { $0.tracks.count > 3 } ?? library.albums[0]
@@ -64,12 +86,42 @@ enum Snapshot {
                     try? await Task.sleep(nanoseconds: 500_000_000)
                     snap(w, rest)
                     keepVisible = false; hide()
+                case "menu":   // opens the real menu-bar popup and captures that window, chrome and all
+                    func button(_ v: NSView) -> NSStatusBarButton? { (v as? NSStatusBarButton) ?? v.subviews.lazy.compactMap(button).first }
+                    guard let item = NSApp.windows.compactMap({ $0.contentView.flatMap(button) }).first else { print("no menu item"); break }
+                    item.performClick(nil)
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    if let popup = NSApp.windows.first(where: { $0.isVisible && $0 is StatusMenu.Panel }) {
+                        print("popup", popup.frame)
+                        snap(popup, rest)
+                        let before = cpuSeconds()
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        print(String(format: "cpu open %.0f%%", (cpuSeconds() - before) / 3 * 100))
+                        snap(popup, rest + ".later.png")
+                    } else { print("no popup", NSApp.windows.map { $0.className }) }
+                    item.performClick(nil)
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    let shut = cpuSeconds()
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    print(String(format: "cpu shut %.0f%%, popups left %d", (cpuSeconds() - shut) / 3 * 100, NSApp.windows.filter { $0.isVisible && $0 is StatusMenu.Panel }.count))
                 case "scroll":   // fraction of the longest list on the page
                     let lists = scrollViews(in: v).filter { $0.documentView != nil }
                     if let s = lists.max(by: { $0.documentView!.frame.height < $1.documentView!.frame.height }), let doc = s.documentView {
                         let range = max(0, doc.frame.height - s.contentView.bounds.height)
                         s.contentView.scroll(to: NSPoint(x: 0, y: (doc.isFlipped ? n[0] : 1 - n[0]) * range))
                         s.reflectScrolledClipView(s.contentView)
+                    }
+                case "type", "key":     // type text, or one of: return down up cmdf
+                    w.makeKey()
+                    let special: [String: (String, UInt16, NSEvent.ModifierFlags)] = ["return": ("\r", 36, []), "down": ("\u{F701}", 125, [.function, .numericPad]),
+                                                                                  "up": ("\u{F700}", 126, [.function, .numericPad]), "cmdf": ("f", 3, .command)]
+                    let keys = p[0] == "key" ? [special[rest] ?? ("", 0, [])] : rest.map { (String($0), UInt16(0), NSEvent.ModifierFlags()) }
+                    for (chars, code, flags) in keys {
+                        if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                    windowNumber: w.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) {
+                            NSApp.postEvent(e, atStart: false)
+                        }
+                        try? await Task.sleep(nanoseconds: 60_000_000)
                     }
                 case "esc":
                     w.makeKey()
@@ -85,8 +137,8 @@ enum Snapshot {
                     NSApp.windows.filter { $0.canBecomeMain }.forEach { $0.setFrameOrigin(NSPoint(x: 0, y: 0)); $0.alphaValue = 0.02; $0.orderFrontRegardless() }
                     keepVisible = true
                 case "mini":
-                    let host = NSHostingView(rootView: MiniPlayerView().environmentObject(library).environmentObject(player).environmentObject(Artwork.shared).environmentObject(player.clock))
-                    host.frame = NSRect(x: 0, y: 0, width: 400, height: 200)
+                    let host = NSHostingView(rootView: MiniPlayerView().environmentObject(library).environmentObject(player).environmentObject(Artwork.shared).environmentObject(OnlineArt.shared).environmentObject(player.clock))
+                    host.frame = NSRect(origin: .zero, size: host.fittingSize)
                     host.layoutSubtreeIfNeeded()
                     shot(host, rest)
                 default: print("unknown command", command)

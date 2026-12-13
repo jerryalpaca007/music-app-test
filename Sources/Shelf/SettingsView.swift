@@ -8,7 +8,10 @@ struct SettingsView: View {
     @EnvironmentObject var online: OnlineArt
     @AppStorage("onlineLookups") private var lookups = true
     @AppStorage("animateArt") private var animate = true
+    @AppStorage("motionArt") private var motion = true
     @State private var cacheSize = "…"
+    @State private var artSize = ""
+    @EnvironmentObject var art: Artwork
     @State private var device = ""
     @State private var rates: [Double] = []
     @State private var rate = 0.0
@@ -52,16 +55,22 @@ struct SettingsView: View {
                 }
 
                 card("Appearance") {
-                    toggle("Animate records and artwork", "Turn off to save battery and processor time.", $animate)
+                    toggle("Animate records", "Turn off to save battery and processor time.", $animate)
+                    line
+                    toggle("Animated album covers", "Looping video covers from Apple Music, where an album has one. They are saved after the first time.", $motion)
                 }
 
                 card("Online") {
-                    toggle("Artist photos, bios and lyrics", "Sends artist, album and track names to Deezer, Wikipedia and LRCLIB. Nothing else leaves your Mac.", $lookups)
+                    toggle("Artist photos, bios and lyrics", "Sends artist, album and track names to Apple, TheAudioDB, Deezer, Wikipedia, LRCLIB, MusicBrainz and Spotify. Nothing else leaves your Mac.", $lookups)
                     line
-                    row("Downloaded photos and lyrics", cacheSize) { action("Clear") { clearCache() } }
+                    row("Downloaded photos, lyrics and videos", cacheSize) { action("Clear") { clearCache() } }
                 }
 
                 card("About") {
+                    row("Saved cover art", artSize + " · rebuild after changing the pictures inside your files") {
+                        action(art.progress ?? "Rebuild") { art.rebuild(library.albums) }
+                    }
+                    line
                     row("Shelf " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""), "Cover cache and library index are kept in Application Support.") {
                         action("Show files") { NSWorkspace.shared.open(Library.supportDir) }
                     }
@@ -74,6 +83,7 @@ struct SettingsView: View {
         .onAppear { refresh() }
         .onChange(of: player.bitPerfect) { _ in refresh() }
         .onChange(of: player.current?.id) { _ in refresh() }
+        .onChange(of: art.progress) { _ in artSize = size(of: Artwork.folders) }
     }
 
     private var formats: String {
@@ -86,20 +96,24 @@ struct SettingsView: View {
     private func refresh() {
         device = player.outputDeviceName; rates = player.supportedRates; rate = player.currentDeviceRate()
         measureCache()
+        artSize = size(of: Artwork.folders)
     }
-    private var cacheFolders: [URL] { ["artists", "lyrics"].map { Library.supportDir.appendingPathComponent($0) } }
-    private func measureCache() {
+    private var cacheFolders: [URL] { ["artists", "photos", "lyrics", "motion"].map { Library.supportDir.appendingPathComponent($0) } }
+    private func measureCache() { cacheSize = size(of: cacheFolders) }
+    private func size(of folders: [URL]) -> String {
         var total = 0
-        for d in cacheFolders {
+        for d in folders {
             for f in (try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: [.fileSizeKey])) ?? [] {
                 total += (try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             }
         }
-        cacheSize = ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file)
+        return ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file)
     }
     private func clearCache() {
         online.clear()
-        for f in (try? FileManager.default.contentsOfDirectory(at: cacheFolders[1], includingPropertiesForKeys: nil)) ?? [] { try? FileManager.default.removeItem(at: f) }
+        try? FileManager.default.removeItem(at: cacheFolders[3])
+        MotionArt.shared.reset()
+        for f in (try? FileManager.default.contentsOfDirectory(at: cacheFolders[2], includingPropertiesForKeys: nil)) ?? [] { try? FileManager.default.removeItem(at: f) }
         measureCache()
     }
 

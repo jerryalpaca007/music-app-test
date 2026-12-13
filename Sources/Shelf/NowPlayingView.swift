@@ -1,12 +1,14 @@
 import SwiftUI
 import CoreImage
 
+/// The full player: the cover as large as the window allows, with a column beside it for the
+/// controls in one row, and lyrics or the queue above them when asked for.
 struct NowPlayingView: View {
     var close: () -> Void
     @EnvironmentObject var player: Player
     @EnvironmentObject var art: Artwork
     @StateObject private var lyrics = Lyrics()
-    @State private var tab = 0   // 0 lyrics, 1 queue
+    @State private var panel: Int?          // beside the cover: nothing, lyrics or the queue
 
     var body: some View {
         let t = player.current
@@ -14,73 +16,94 @@ struct NowPlayingView: View {
         ZStack {
             Theme.bg
             Color.clear.overlay { if let t { MotionBackdrop(track: t) } }.clipped()
-            GeometryReader { geo in
-                ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.35), lineWidth: 1)
-                    // left: animated cover
-                    ZStack(alignment: .bottomLeading) {
-                        if let t { AnimatedCover(track: t, playing: player.isPlaying) }
-                        Text("#\(player.index + 1)").font(.custom("Snell Roundhand", size: 54)).rotationEffect(.degrees(-6)).padding(.leading, 40).padding(.top, 30)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    }
-                    .frame(width: (geo.size.width - 56) * 0.46, height: geo.size.height - 56)
-                    // right
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack {
-                            Text("Now playing").eyebrow()
-                            Spacer()
-                            Button(action: close) { Image(systemName: "xmark").font(.system(size: 14)).frame(width: 38, height: 38).overlay(Circle().stroke(Color.white.opacity(0.4))).contentShape(Circle()) }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
-                        }
-                        Text(t?.title ?? "Nothing playing").font(.system(size: 44, weight: .heavy)).tracking(-0.5).textCase(.uppercase).lineLimit(2).minimumScaleFactor(0.5).padding(.top, 8)
-                        HStack(spacing: 8) {
-                            Text(t.map { "\($0.artist) · \($0.album)" } ?? "")
-                            if let t { Text(t.formatLabel).foregroundStyle(accent) }
-                        }.font(.system(size: 12)).tracking(1.6).textCase(.uppercase).foregroundStyle(Color.white.opacity(0.65)).padding(.top, 10)
-                        HStack(spacing: 22) {
-                            tabButton("Lyrics", 0); tabButton("Up next", 1)
-                        }.padding(.top, 22).padding(.bottom, 8)
-                        Rectangle().fill(Color.white.opacity(0.2)).frame(height: 1)
-                        Group {
-                            if tab == 0 { LyricsPane(lyrics: lyrics, accent: accent) } else { QueuePane(accent: accent) }
-                        }.frame(maxHeight: .infinity)
-                        Rectangle().fill(Color.white.opacity(0.2)).frame(height: 1)
-                        controls(accent)
-                    }
-                    .padding(.horizontal, 40).padding(.vertical, 30)
-                    .frame(width: (geo.size.width - 56) * 0.54, height: geo.size.height - 56)
-                    .offset(x: (geo.size.width - 56) * 0.46)
-                }
-                .frame(width: geo.size.width - 56, height: geo.size.height - 56)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                .offset(x: 28, y: 28)
-            }
+            layout(accent)
         }
         .onAppear { if let t { lyrics.load(for: t) } }
         .onChange(of: player.current?.id) { _ in if let t = player.current { lyrics.load(for: t) } }
     }
 
-    func tabButton(_ s: String, _ i: Int) -> some View {
-        Button { tab = i } label: {
-            Text(s).font(.system(size: 11, weight: tab == i ? .bold : .medium)).tracking(2).textCase(.uppercase)
-                .foregroundStyle(tab == i ? Color.white : Theme.dim).padding(.bottom, 4)
-                .overlay(alignment: .bottom) { if tab == i { Rectangle().fill(playingAccent(player.current, art)).frame(height: 2) } }
-        }.buttonStyle(.plain)
+    private func layout(_ accent: Color) -> some View {
+        let t = player.current
+        return GeometryReader { geo in
+            let side = max(200, min(geo.size.height - 56, geo.size.width - 56 - 396))
+            HStack(spacing: 32) {
+                Group {
+                    if let t {
+                        Cover(id: t.albumID, path: t.path, large: true).overlay { MotionCover(track: t) }
+                    } else { Color.white.opacity(0.06) }
+                }
+                .frame(width: side, height: side)
+                .overlay(alignment: .topLeading) {          // its place in the queue
+                    if t != nil {
+                        Text("#\(player.index + 1)").font(.custom("Snell Roundhand", size: 54)).rotationEffect(.degrees(-6))
+                            .shadow(color: .black.opacity(0.7), radius: 6)    // readable on a pale cover
+                            .padding(.leading, 30).padding(.top, 18)
+                    }
+                }
+                .clipped()
+                .overlay(Rectangle().stroke(Color.white.opacity(0.18)).allowsHitTesting(false))
+                .shadow(color: .black.opacity(0.6), radius: 30, y: 16)
+                .allowsHitTesting(false)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Text("Now playing").eyebrow()
+                        Spacer()
+                        chip("✕ Close", on: false, close).keyboardShortcut(.cancelAction)
+                    }
+                    .padding(.bottom, 10)
+                    hairline
+                    if panel == nil { Spacer(minLength: 16) }
+                    Text(t?.title ?? "Nothing playing").font(.system(size: panel == nil ? 44 : 24, weight: .heavy)).tracking(-0.5).textCase(.uppercase)
+                        .lineLimit(panel == nil ? 3 : 1).minimumScaleFactor(0.5).padding(.top, 14)
+                    HStack(spacing: 8) {
+                        Text(t.map { "\($0.artist) · \($0.album)" } ?? "").lineLimit(2)
+                        if let t { Text(t.formatLabel).foregroundStyle(accent).fixedSize() }
+                    }
+                    .font(.system(size: 11)).tracking(1.6).textCase(.uppercase).foregroundStyle(Color.white.opacity(0.65)).padding(.top, 8)
+                    if let panel {
+                        Group {
+                            if panel == 0 { LyricsPane(lyrics: lyrics, accent: accent) } else { QueuePane(accent: accent) }
+                        }
+                        .frame(maxHeight: .infinity)
+                        .overlay(alignment: .top) { hairline }
+                        .padding(.top, 16)
+                    }
+                    hairline.padding(.top, 16)
+                    PlayerTimeline(accent: accent).padding(.top, 14)
+                    HStack(spacing: 12) {
+                        Button { player.previous() } label: { Image(systemName: "backward.fill").font(.system(size: 18)).frame(width: 40, height: 40).contentShape(Rectangle()) }
+                        Button { player.toggle() } label: {
+                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 18)).foregroundStyle(.black)
+                                .frame(width: 52, height: 52).background(Circle().fill(.white)).contentShape(Circle())
+                        }
+                        Button { player.next() } label: { Image(systemName: "forward.fill").font(.system(size: 18)).frame(width: 40, height: 40).contentShape(Rectangle()) }
+                        Spacer(minLength: 8)
+                        panelChip("Lyrics", 0)
+                        panelChip("Up next", 1)
+                    }
+                    .buttonStyle(.plain).padding(.top, 10)
+                }
+                .frame(width: max(300, min(520, geo.size.width - 56 - side - 32)), height: side)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
     }
 
-    func controls(_ accent: Color) -> some View {
-        VStack(spacing: 14) {
-            PlayerTimeline(accent: accent)
-            HStack(spacing: 32) {
-                Button { player.previous() } label: { Image(systemName: "backward.fill").font(.system(size: 20)) }
-                Button { player.toggle() } label: {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 18)).foregroundStyle(.black).frame(width: 52, height: 52).background(Circle().fill(.white))
-                }
-                Button { player.next() } label: { Image(systemName: "forward.fill").font(.system(size: 20)) }
-            }.buttonStyle(.plain)
-            if player.current != nil {
-                Text("\(player.current!.formatLabel) kHz → \(player.outputLabel)".replacingOccurrences(of: " kHz → Output", with: " → Output")).font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.dim)
-            }
-        }.padding(.top, 14)
+    private var hairline: some View { Rectangle().fill(Color.white.opacity(0.2)).frame(height: 1) }
+    private func chip(_ title: String, on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 10, weight: on ? .bold : .medium)).tracking(1.2).textCase(.uppercase)
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .foregroundStyle(on ? Color.black : Color.white)
+                .background(on ? Color.white : Color.clear)
+                .overlay(Rectangle().stroke(Color.white.opacity(0.3)))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+    /// Shows its panel, or puts it away if it is already open.
+    private func panelChip(_ title: String, _ i: Int) -> some View {
+        chip(title, on: panel == i) { withAnimation(.easeInOut(duration: 0.25)) { panel = panel == i ? nil : i } }
     }
 }
 
@@ -116,27 +139,6 @@ enum Backdrop {
         let img = NSImage(cgImage: out, size: NSSize(width: 96, height: 96))
         cache.setObject(img, forKey: id as NSString)
         return img
-    }
-}
-
-/// Cover that breathes slowly while music plays — a light stand-in for motion artwork.
-struct AnimatedCover: View {
-    let track: Track
-    let playing: Bool
-    @AppStorage("animateArt") private var animate = true
-    @State private var zoomed = false
-    var body: some View {
-        Cover(id: track.albumID, path: track.path)
-            .scaleEffect(zoomed ? 1.08 : 1)
-            .animation(zoomed ? .easeInOut(duration: 9).repeatForever(autoreverses: true) : .easeOut(duration: 0.6), value: zoomed)
-            .clipped()
-            .overlay(LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .center, endPoint: .bottom))
-            .overlay(Rectangle().stroke(Color.white.opacity(0.3), lineWidth: 1))
-            .padding(20)
-            .allowsHitTesting(false)
-            .onAppear { zoomed = playing && animate }
-            .onChange(of: playing) { zoomed = $0 && animate }
-            .onChange(of: animate) { zoomed = playing && $0 }
     }
 }
 
