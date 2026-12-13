@@ -4,7 +4,7 @@ import AppKit
 enum Theme {
     static let bg = Color(red: 0.039, green: 0.039, blue: 0.039)
     static let bar = Color(red: 0.051, green: 0.051, blue: 0.051)
-    static let accent = Color(red: 0.91, green: 0.196, blue: 0.122)
+    static let idle = Color(white: 0.72)          // accent while nothing is playing
     static let dim = Color.white.opacity(0.55)
     static let hair = Color.white.opacity(0.1)
 }
@@ -23,11 +23,11 @@ func placeholderColors(_ id: String) -> [Color] {
 extension NSImage {
     /// A vivid colour drawn from the artwork, kept bright enough for a dark UI.
     func vividColor() -> Color {
-        guard let cg = cgImage(forProposedRect: nil, context: nil, hints: nil) else { return Theme.accent }
+        guard let cg = cgImage(forProposedRect: nil, context: nil, hints: nil) else { return Theme.idle }
         let n = 16
         var px = [UInt8](repeating: 0, count: n * n * 4)
         guard let ctx = CGContext(data: &px, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
-                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return Theme.accent }
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return Theme.idle }
         ctx.interpolationQuality = .medium
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: n, height: n))
         var r = 0.0, g = 0.0, b = 0.0, w = 0.0
@@ -50,7 +50,7 @@ enum AccentStore {
     static var cache: [String: Color] = [:]
     static func color(id: String, image: NSImage?) -> Color {
         if let c = cache[id] { return c }
-        guard let image else { return Theme.accent }
+        guard let image else { return Theme.idle }
         let c = image.vividColor(); cache[id] = c; return c
     }
 }
@@ -76,7 +76,8 @@ struct Cover: View {
 struct Scrubber: View {
     var value: Double
     var height: CGFloat = 3
-    var tint: Color = Theme.accent
+    var tint: Color?                    // defaults to the accent of what is playing
+    @Environment(\.accent) private var accent
     var onSeek: (Double) -> Void
     @State private var dragging: Double?
     var body: some View {
@@ -84,7 +85,7 @@ struct Scrubber: View {
             let v = dragging ?? value
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.white.opacity(0.2))
-                Capsule().fill(tint).frame(width: max(0, g.size.width * v))
+                Capsule().fill(tint ?? accent).frame(width: max(0, g.size.width * v))
             }
             .frame(height: height).frame(maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -94,6 +95,19 @@ struct Scrubber: View {
         }
         .frame(height: 16)
     }
+}
+
+/// The colour taken from the playing track's artwork, used everywhere something is highlighted.
+private struct AccentKey: EnvironmentKey { static let defaultValue = Theme.idle }
+extension EnvironmentValues {
+    var accent: Color {
+        get { self[AccentKey.self] }
+        set { self[AccentKey.self] = newValue }
+    }
+}
+@MainActor
+func playingAccent(_ track: Track?, _ art: Artwork) -> Color {
+    track.map { AccentStore.color(id: $0.albumID, image: art.image(for: $0)) } ?? Theme.idle
 }
 
 struct Eyebrow: ViewModifier {
@@ -210,4 +224,50 @@ struct BarScroll<Content: View>: View {
         }
         .overlay(alignment: .trailing) { ScrollBar(tracker: tracker) }
     }
+}
+
+/// Two-finger swipes (and mouse wheels) over this view. Reports the total travel of the gesture,
+/// including the trackpad's glide, then says when it has stopped.
+struct TrackpadSwipe: NSViewRepresentable {
+    var active = true
+    var changed: (CGSize) -> Void
+    var ended: () -> Void
+
+    final class Catcher: NSView {
+        var active = true
+        var changed: (CGSize) -> Void = { _ in }
+        var ended: () -> Void = {}
+        private var monitor: Any?
+        private var total = CGSize.zero
+        private var stop: DispatchWorkItem?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }      // clicks pass through
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let m = monitor { NSEvent.removeMonitor(m); monitor = nil }
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+                guard let self, self.active, e.window === self.window,
+                      self.bounds.contains(self.convert(e.locationInWindow, from: nil)) else { return e }
+                // a mouse wheel moves in notches and only one way, so it counts as sideways
+                if e.hasPreciseScrollingDeltas { self.feed(e.scrollingDeltaX, e.scrollingDeltaY) }
+                else { self.feed((e.scrollingDeltaX + e.scrollingDeltaY) * 40, 0) }
+                return nil
+            }
+        }
+
+        func feed(_ dx: CGFloat, _ dy: CGFloat) {
+            guard dx != 0 || dy != 0 else { return }
+            total.width += dx; total.height += dy
+            changed(total)
+            stop?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.total = .zero; self?.ended() }
+            stop = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+        }
+    }
+
+    func makeNSView(context: Context) -> Catcher { let v = Catcher(); updateNSView(v, context: context); return v }
+    func updateNSView(_ v: Catcher, context: Context) { v.active = active; v.changed = changed; v.ended = ended }
 }

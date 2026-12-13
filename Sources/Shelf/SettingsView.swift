@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 
 struct SettingsView: View {
+    @Environment(\.accent) private var accent
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @EnvironmentObject var online: OnlineArt
@@ -126,7 +127,7 @@ struct SettingsView: View {
     private func toggle(_ title: String, _ detail: String, _ value: Binding<Bool>) -> some View {
         Button { value.wrappedValue.toggle() } label: {
             row(title, detail) {
-                Capsule().fill(value.wrappedValue ? Theme.accent : Color.white.opacity(0.18)).frame(width: 42, height: 24)
+                Capsule().fill(value.wrappedValue ? accent : Color.white.opacity(0.18)).frame(width: 42, height: 24)
                     .overlay(alignment: value.wrappedValue ? .trailing : .leading) { Circle().fill(.white).padding(3) }
             }.contentShape(Rectangle())
         }.buttonStyle(.plain)

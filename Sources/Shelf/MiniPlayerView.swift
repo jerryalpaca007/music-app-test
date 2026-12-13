@@ -14,7 +14,7 @@ struct MiniPlayerView: View {
             LinearGradient(colors: [Color(white: 0.11), Color(white: 0.05)], startPoint: .topLeading, endPoint: .bottomTrailing)
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("Now Playing").font(.system(size: 10, weight: .semibold)).tracking(2).textCase(.uppercase).foregroundStyle(Theme.accent)
+                    Text("Now Playing").font(.system(size: 10, weight: .semibold)).tracking(2).textCase(.uppercase).foregroundStyle(playingAccent(t, art))
                     Text(t?.artist ?? "Nothing playing").font(.system(size: 13)).foregroundStyle(Theme.dim).lineLimit(1).padding(.top, 14)
                     Text(t?.title ?? "—").font(.system(size: 22, weight: .heavy)).lineLimit(2).minimumScaleFactor(0.7).padding(.top, 2)
                     Spacer(minLength: 8)
@@ -30,7 +30,7 @@ struct MiniPlayerView: View {
                             Button("Quit") { NSApp.terminate(nil) }
                         } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).fixedSize()
                     }.buttonStyle(.plain).font(.system(size: 15)).padding(.bottom, 4)
-                    Scrubber(value: player.duration > 0 ? min(1, clock.position / player.duration) : 0, height: 2) { player.seek(to: $0 * player.duration) }
+                    Scrubber(value: player.duration > 0 ? min(1, clock.position / player.duration) : 0, height: 2, tint: playingAccent(t, art)) { player.seek(to: $0 * player.duration) }
                 }
                 .padding(20).frame(width: 220)
                 ZStack {

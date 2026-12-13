@@ -7,5 +7,7 @@
 - Click test (hidden, muted, never touches the real output device or saved settings):
   `open -W -n -g --env "SHELF_SCRIPT=size 1280 800; wait 5; click 42 316; wait 2; state; shot /path.png" --stdout log.txt build/Shelf.app`
   `scroll F` (0 to 1) scrolls the longest list on the page and `esc` presses Escape.
-  Commands: size, wait, click, move, play, state, shot, mini. Coordinates are window points from the top left.
-  Buttons respond to these clicks; drag gestures (the seek bar) and hover do not.
+  `snap /path.png` also captures 3D transforms (the artist wheel), which `shot` cannot.
+  Commands: size, wait, click, drag, swipe, move, play, state, shot, snap, mini. Coordinates are window points from the top left.
+  Buttons respond to these clicks. `drag X Y X2 Y2` only works when it starts on a button (a card);
+  the seek bar, empty space and hover cannot be faked. `swipe X Y DX DY` fakes a two-finger swipe.

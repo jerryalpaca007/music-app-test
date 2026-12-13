@@ -1,0 +1,24 @@
+{
+  "configurations": [
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder:music app test}",
+      "name": "Debug Shelf",
+      "target": "Shelf",
+      "configuration": "debug",
+      "preLaunchTask": "swift: Build Debug Shelf"
+    },
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder:music app test}",
+      "name": "Release Shelf",
+      "target": "Shelf",
+      "configuration": "release",
+      "preLaunchTask": "swift: Build Release Shelf"
+    }
+  ]
+}

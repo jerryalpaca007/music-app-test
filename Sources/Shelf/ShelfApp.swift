@@ -47,6 +47,7 @@ enum Section: String, CaseIterable, Identifiable {
 
 struct RootView: View {
     @EnvironmentObject var player: Player
+    @EnvironmentObject var art: Artwork
     @State private var section: Section = Section(rawValue: ProcessInfo.processInfo.environment["SHELF_SECTION"] ?? "") ?? .albums
     @State private var showPlayer = false
 
@@ -83,7 +84,10 @@ struct RootView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .tint(Theme.accent)
+        .environment(\.accent, playingAccent(player.current, art))
+        .tint(playingAccent(player.current, art))
+        .animation(.easeInOut(duration: 0.6), value: player.current?.albumID)
+        .onChange(of: art.tick) { _ in }        // artwork arriving late recolours the accent
         .ignoresSafeArea()
         .onReceive(NotificationCenter.default.publisher(for: .openNowPlaying)) { _ in showPlayer = true }
     }
@@ -92,6 +96,7 @@ extension Notification.Name { static let openNowPlaying = Notification.Name("ope
 
 struct Sidebar: View {
     @Binding var section: Section
+    @Environment(\.accent) private var accent
     @EnvironmentObject var library: Library
 
     var body: some View {
@@ -106,7 +111,7 @@ struct Sidebar: View {
                     .frame(width: 84).padding(.vertical, 16)
                     .foregroundStyle(section == s ? Color.white : Color.white.opacity(0.55))
                     .background(section == s ? Color.white.opacity(0.04) : Color.clear)
-                    .overlay(alignment: .leading) { if section == s { Rectangle().fill(Theme.accent).frame(width: 2) } }
+                    .overlay(alignment: .leading) { if section == s { Rectangle().fill(accent).frame(width: 2) } }
                     .contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
@@ -118,7 +123,7 @@ struct Sidebar: View {
                 Image(systemName: section == .settings ? "gearshape.fill" : "gearshape").font(.system(size: 18))
                     .foregroundStyle(section == .settings ? Color.white : Theme.dim)
                     .frame(width: 84, height: 52)
-                    .overlay(alignment: .leading) { if section == .settings { Rectangle().fill(Theme.accent).frame(width: 2) } }
+                    .overlay(alignment: .leading) { if section == .settings { Rectangle().fill(accent).frame(width: 2) } }
                     .contentShape(Rectangle())
             }.buttonStyle(.plain).padding(.bottom, 10).help("Settings")
         }

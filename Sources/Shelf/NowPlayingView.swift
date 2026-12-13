@@ -10,7 +10,7 @@ struct NowPlayingView: View {
 
     var body: some View {
         let t = player.current
-        let accent: Color = t.map { AccentStore.color(id: $0.albumID, image: art.image(for: $0)) } ?? Theme.accent
+        let accent: Color = t.map { AccentStore.color(id: $0.albumID, image: art.image(for: $0)) } ?? Theme.idle
         ZStack {
             Theme.bg
             Color.clear.overlay { if let t { MotionBackdrop(track: t) } }.clipped()
@@ -63,7 +63,7 @@ struct NowPlayingView: View {
         Button { tab = i } label: {
             Text(s).font(.system(size: 11, weight: tab == i ? .bold : .medium)).tracking(2).textCase(.uppercase)
                 .foregroundStyle(tab == i ? Color.white : Theme.dim).padding(.bottom, 4)
-                .overlay(alignment: .bottom) { if tab == i { Rectangle().fill(Theme.accent).frame(height: 2) } }
+                .overlay(alignment: .bottom) { if tab == i { Rectangle().fill(playingAccent(player.current, art)).frame(height: 2) } }
         }.buttonStyle(.plain)
     }
 

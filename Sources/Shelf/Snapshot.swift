@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Test driver, off unless SHELF_SCRIPT is set. Runs the app invisibly and muted, sends real
 /// mouse events to its own window, and saves screenshots.
-/// Script commands, separated by ";": size W H | wait S | click X Y | move X Y | play | state | cpu S | faint | shot PATH | mini PATH | scroll F | esc
+/// Script commands, separated by ";": size W H | wait S | click X Y | drag X Y X2 Y2 | swipe X Y DX DY | move X Y | play | state | cpu S | faint | shot PATH | snap PATH | mini PATH | scroll F | esc
 /// Coordinates are window points measured from the top left.
 @MainActor
 enum Snapshot {
@@ -36,6 +36,21 @@ enum Snapshot {
                     send([.leftMouseDragged], x: n[0], y: n[1], to: w, height: v.bounds.height)
                     try? await Task.sleep(nanoseconds: 80_000_000)
                     send([.leftMouseUp], x: n[0], y: n[1], to: w, height: v.bounds.height)
+                case "drag":
+                    w.makeKey()
+                    send([.mouseMoved, .leftMouseDown], x: n[0], y: n[1], to: w, height: v.bounds.height)
+                    for step in 1...10 {
+                        try? await Task.sleep(nanoseconds: 30_000_000)
+                        let f = Double(step) / 10
+                        send([.leftMouseDragged], x: n[0] + (n[2] - n[0]) * f, y: n[1] + (n[3] - n[1]) * f, to: w, height: v.bounds.height)
+                    }
+                    try? await Task.sleep(nanoseconds: 200_000_000)     // held still, so it isn't a flick
+                    send([.leftMouseDragged, .leftMouseUp], x: n[2], y: n[3], to: w, height: v.bounds.height)
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                case "swipe":   // skips the event system: hands the travel to the swipe view under the point
+                    let point = NSPoint(x: n[0], y: v.bounds.height - n[1])
+                    guard let c = catchers(in: v).first(where: { $0.bounds.contains($0.convert(point, from: nil)) }) else { print("no swipe view here"); break }
+                    for _ in 1...10 { c.feed(n[2] / 10, n[3] / 10); try? await Task.sleep(nanoseconds: 16_000_000) }
                 case "move": send([.mouseMoved], x: n[0], y: n[1], to: w, height: v.bounds.height)
                 case "play":
                     let a = library.albums.first { $0.tracks.count > 3 } ?? library.albums[0]
@@ -43,6 +58,12 @@ enum Snapshot {
                 case "state":
                     print("state playing=\(player.isPlaying) track=\(player.current?.title ?? "-") artist=\(player.current?.artist ?? "-") pos=\(Int(player.position)) queue=\(player.queue.count) index=\(player.index)")
                 case "shot": shot(v, rest)
+                case "snap":   // the window as the system composites it, 3D transforms included
+                    keepVisible = true
+                    w.alphaValue = 1; w.setFrameOrigin(NSPoint(x: -5000, y: -5000))
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    snap(w, rest)
+                    keepVisible = false; hide()
                 case "scroll":   // fraction of the longest list on the page
                     let lists = scrollViews(in: v).filter { $0.documentView != nil }
                     if let s = lists.max(by: { $0.documentView!.frame.height < $1.documentView!.frame.height }), let doc = s.documentView {
@@ -81,6 +102,9 @@ enum Snapshot {
     private static func scrollViews(in v: NSView) -> [NSScrollView] {
         (v as? NSScrollView).map { [$0] } ?? v.subviews.flatMap(scrollViews)
     }
+    private static func catchers(in v: NSView) -> [TrackpadSwipe.Catcher] {
+        (v as? TrackpadSwipe.Catcher).map { [$0] } ?? v.subviews.flatMap(catchers)
+    }
     private static func cpuSeconds() -> Double {
         var u = rusage(); getrusage(RUSAGE_SELF, &u)
         return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6
@@ -100,6 +124,16 @@ enum Snapshot {
                                              pressure: type == .leftMouseDown ? 1 : 0) else { continue }
             NSApp.postEvent(e, atStart: false)
         }
+    }
+
+    private typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+    private static func snap(_ w: NSWindow, _ path: String) {
+        // Looked up by name: newer SDKs hide it, and capturing our own window needs no permission.
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { print("no capture"); return }
+        let capture = unsafeBitCast(symbol, to: Capture.self)
+        guard let image = capture(.null, 1 << 3, UInt32(w.windowNumber), 1 << 0)?.takeRetainedValue() else { print("no image"); return }
+        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        print("snap", path, image.width, image.height)
     }
 
     private static func shot(_ v: NSView, _ path: String) {

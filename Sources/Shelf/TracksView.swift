@@ -28,7 +28,7 @@ struct TracksView: View {
 
     var body: some View {
         let shown = (picked == nil ? player.current : nil) ?? list.first
-        let accent: Color = shown.map { AccentStore.color(id: $0.albumID, image: art.image(for: $0)) } ?? Theme.accent
+        let accent: Color = shown.map { AccentStore.color(id: $0.albumID, image: art.image(for: $0)) } ?? Theme.idle
         GeometryReader { geo in
             let vs = max(320, min(580, geo.size.height - 120, geo.size.width * 0.48))
             let left = vs + 56
