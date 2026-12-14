@@ -73,13 +73,15 @@ struct NowPlayingView: View {
                     }
                     hairline.padding(.top, 16)
                     PlayerTimeline(accent: accent).padding(.top, 14)
-                    HStack(spacing: 12) {
-                        Button { player.previous() } label: { Image(systemName: "backward.fill").font(.system(size: 18)).frame(width: 40, height: 40).contentShape(Rectangle()) }
+                    HStack(spacing: 6) {
+                        ModeButton(kind: .shuffle)
+                        Button { player.previous() } label: { Image(systemName: "backward.fill").font(.system(size: 18)).frame(width: 36, height: 40).contentShape(Rectangle()) }
                         Button { player.toggle() } label: {
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 18)).foregroundStyle(.black)
                                 .frame(width: 52, height: 52).background(Circle().fill(.white)).contentShape(Circle())
                         }
-                        Button { player.next() } label: { Image(systemName: "forward.fill").font(.system(size: 18)).frame(width: 40, height: 40).contentShape(Rectangle()) }
+                        Button { player.next() } label: { Image(systemName: "forward.fill").font(.system(size: 18)).frame(width: 36, height: 40).contentShape(Rectangle()) }
+                        ModeButton(kind: .repeating)
                         Spacer(minLength: 8)
                         panelChip("Lyrics", 0)
                         panelChip("Up next", 1)
@@ -106,6 +108,29 @@ struct NowPlayingView: View {
     /// Shows its panel, or puts it away if it is already open.
     private func panelChip(_ title: String, _ i: Int) -> some View {
         chip(title, on: panel == i) { withAnimation(.easeInOut(duration: 0.25)) { panel = panel == i ? nil : i } }
+    }
+}
+
+/// Shuffle or repeat: a small square, filled while on.
+struct ModeButton: View {
+    enum Kind { case shuffle, repeating }
+    let kind: Kind
+    @EnvironmentObject var player: Player
+
+    var body: some View {
+        let on = kind == .shuffle ? player.shuffle : player.repeatMode != .off
+        let help = kind == .shuffle ? (on ? "Shuffle is on" : "Shuffle is off")
+            : ["Repeat is off", "Repeating the queue", "Repeating this song"][player.repeatMode.rawValue]
+        Button {
+            if kind == .shuffle { player.toggleShuffle() }
+            else { player.repeatMode = RepeatMode(rawValue: (player.repeatMode.rawValue + 1) % 3) ?? .off }
+        } label: {
+            Image(systemName: kind == .shuffle ? "shuffle" : player.repeatMode == .one ? "repeat.1" : "repeat")
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(on ? Color.black : Color.white)
+                .frame(width: 30, height: 28).background(on ? Color.white : Color.clear)
+                .overlay(Rectangle().stroke(Color.white.opacity(0.3))).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(help)
     }
 }
 

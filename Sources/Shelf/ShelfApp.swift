@@ -169,12 +169,14 @@ struct PlayerBar: View {
             }.buttonStyle(.plain)
             VStack(spacing: 4) {
                 HStack(spacing: 14) {
+                    ModeButton(kind: .shuffle)
                     Button { player.previous() } label: { Image(systemName: "backward.fill").frame(width: 34, height: 34).contentShape(Rectangle()) }
                     Button { player.toggle() } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 14)).foregroundStyle(.black)
                             .frame(width: 34, height: 34).background(Circle().fill(.white))
                     }
                     Button { player.next() } label: { Image(systemName: "forward.fill").frame(width: 34, height: 34).contentShape(Rectangle()) }
+                    ModeButton(kind: .repeating)
                 }.buttonStyle(.plain).font(.system(size: 16))
                 BarTimeline()
             }.frame(maxWidth: .infinity)

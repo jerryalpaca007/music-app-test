@@ -85,8 +85,8 @@ struct MiniPlayerView: View {
             HStack(spacing: 8) {
                 title(t)
                 Spacer(minLength: 0)
-                Button { if let t { favorites.toggle(t) } } label: { square(liked ? "heart.fill" : "heart", on: liked) }
-                    .buttonStyle(.plain).help(liked ? "Remove from Liked" : "Add to Liked")
+                Button { if let t { favorites.toggle(t) } } label: { Image(systemName: liked ? "heart.fill" : "heart") }
+                    .buttonStyle(TouchChip(width: 28, accent: accent, on: liked)).help(liked ? "Remove from Liked" : "Add to Liked")
             }
             Spacer(minLength: 0)
             HStack(spacing: 6) {
@@ -96,36 +96,33 @@ struct MiniPlayerView: View {
             }
             .font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.dim)
             .padding(.bottom, 10)
-            HStack(spacing: 0) {
-                mode("shuffle", on: player.shuffle, help: player.shuffle ? "Shuffle is on" : "Shuffle is off") { player.toggleShuffle() }
-                Spacer()
-                control("backward.fill") { player.previous() }
-                Spacer()
-                Button { player.toggle() } label: {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 15)).foregroundStyle(.black)
-                        .frame(width: 38, height: 38).background(Circle().fill(.white)).contentShape(Circle())
-                }.buttonStyle(.plain)
-                Spacer()
-                control("forward.fill") { player.next() }
-                Spacer()
-                mode(player.repeatMode == .one ? "repeat.1" : "repeat", on: player.repeatMode != .off,
-                     help: ["Repeat is off", "Repeating the queue", "Repeating this song"][player.repeatMode.rawValue]) {
-                    player.repeatMode = RepeatMode(rawValue: (player.repeatMode.rawValue + 1) % 3) ?? .off
+            HStack(spacing: 3) {        // the Touch Bar's buttons, narrowed to fit the card
+                Button { player.toggleShuffle() } label: { Image(systemName: "shuffle") }
+                    .buttonStyle(TouchChip(width: 32, accent: accent, on: player.shuffle, quiet: true))
+                    .help(player.shuffle ? "Shuffle is on" : "Shuffle is off")
+                Button { player.previous() } label: { Image(systemName: "backward.fill") }.buttonStyle(TouchChip(width: 36, accent: accent))
+                Button { player.toggle() } label: { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill") }
+                    .buttonStyle(TouchChip(width: 52, accent: accent, filled: true))
+                Button { player.next() } label: { Image(systemName: "forward.fill") }.buttonStyle(TouchChip(width: 36, accent: accent))
+                Button { player.repeatMode = RepeatMode(rawValue: (player.repeatMode.rawValue + 1) % 3) ?? .off } label: {
+                    Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
                 }
+                .buttonStyle(TouchChip(width: 32, accent: accent, on: player.repeatMode != .off, quiet: true))
+                .help(["Repeat is off", "Repeating the queue", "Repeating this song"][player.repeatMode.rawValue])
             }
             Spacer(minLength: 0)
             hairline.padding(.horizontal, -10)
             HStack(spacing: 8) {
                 Button {
                     if player.volume > 0 { unmuted = player.volume; player.volume = 0 } else { player.volume = unmuted }
-                } label: {
-                    Image(systemName: player.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.system(size: 11))
-                        .foregroundStyle(Theme.dim).frame(width: 20, height: 28, alignment: .leading).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).help(player.volume == 0 ? "Unmute" : "Mute")
+                } label: { Image(systemName: player.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill") }
+                .buttonStyle(TouchChip(width: 28, accent: accent)).help(player.volume == 0 ? "Unmute" : "Mute")
                 Scrubber(value: Double(player.volume), height: 4, tint: .white, live: true) { player.volume = Float($0) }
-                if let t { ShareLink(item: t.url) { square("square.and.arrow.up") }.buttonStyle(.plain).help("Share this song's file") }
-                Button(action: openShelf) { square("macwindow") }.buttonStyle(.plain).help("Open Shelf")
+                if let t {
+                    ShareLink(item: t.url) { Image(systemName: "square.and.arrow.up") }
+                        .buttonStyle(TouchChip(width: 28, accent: accent)).help("Share this song's file")
+                }
+                Button(action: openShelf) { Image(systemName: "macwindow") }.buttonStyle(TouchChip(width: 28, accent: accent)).help("Open Shelf")
             }
             .padding(.top, 8)
         }
@@ -156,23 +153,31 @@ struct MiniPlayerView: View {
         .buttonStyle(.plain)
     }
 
-    private func square(_ icon: String, on: Bool = false) -> some View {
-        Image(systemName: icon).font(.system(size: 12, weight: .medium)).foregroundStyle(on ? Color.black : Color.white)
-            .frame(width: 28, height: 28).background(on ? Color.white : Color.clear)
-            .overlay(Rectangle().stroke(Color.white.opacity(0.3))).contentShape(Rectangle())
-    }
-    /// Shuffle and repeat: filled while on.
-    private func mode(_ icon: String, on: Bool, help: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { square(icon, on: on) }.buttonStyle(.plain).help(help)
-    }
-    private func control(_ icon: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: 16)).frame(width: 34, height: 32).contentShape(Rectangle()) }
-            .buttonStyle(.plain)
-    }
     private func openShelf() {
         StatusMenu.shared.close()
         NSApp.activate(ignoringOtherApps: true)
         NSApp.windows.first { $0.canBecomeMain }?.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// A button as Shelf draws it on the Touch Bar: a square hairline box, outlined in the album's
+/// colour while on, and filled with it for play.
+private struct TouchChip: ButtonStyle {
+    let width: CGFloat
+    let accent: Color
+    var on = false
+    var filled = false
+    var quiet = false       // shuffle and repeat are dimmed while off
+
+    func makeBody(configuration: Configuration) -> some View {
+        let down = configuration.isPressed
+        configuration.label
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(filled ? Color(white: 0.04) : on ? accent : Color.white.opacity(quiet ? 0.55 : 1))
+            .frame(width: width, height: 28)
+            .background(filled ? accent.opacity(down ? 0.7 : 1) : Color.white.opacity(down ? 0.18 : 0.04))
+            .overlay(Rectangle().stroke(filled ? Color.clear : on ? accent : Color.white.opacity(0.16)))
+            .contentShape(Rectangle())
     }
 }
 
