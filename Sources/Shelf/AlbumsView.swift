@@ -357,6 +357,7 @@ struct TrackRow: View {
         .background(playing ? Color.white.opacity(0.05) : Color.clear)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
         .contentShape(Rectangle()).onHover { over = $0 }
+        .contextMenu { TrackMenu(track: track) }
     }
 }
 

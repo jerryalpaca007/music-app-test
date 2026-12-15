@@ -55,6 +55,7 @@ struct AlbumPage: View {
                     Button { player.play(album.tracks, at: 0, shuffled: false) } label: { button("play.fill", "Play all", filled: true) }
                     Button { player.play(album.tracks.shuffled(), at: 0) } label: { button("shuffle", "Shuffle", filled: false) }
                     Menu {
+                        AddToPlaylistMenu(tracks: album.tracks, title: "Add album to playlist")
                         Button("Add all to Liked") { album.tracks.filter { !favorites.paths.contains($0.path) }.forEach(favorites.toggle) }
                         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(album.tracks.map(\.url)) }
                     } label: { button("ellipsis", "More", filled: false) }
@@ -179,6 +180,7 @@ private struct AlbumSongRow: View {
         .background(playing || over ? Color.white.opacity(0.05) : Color.clear)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1) }
         .onHover { over = $0 }
+        .contextMenu { TrackMenu(track: track) }
     }
 }
 

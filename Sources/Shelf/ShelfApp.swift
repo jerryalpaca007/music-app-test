@@ -28,8 +28,8 @@ struct ShelfApp: App {
 }
 
 enum Section: String, CaseIterable, Identifiable {
-    case search = "Search", albums = "Albums", artists = "Artists", genres = "Genres", tracks = "Tracks", settings = "Settings"
-    static let pages: [Section] = [.search, .albums, .artists, .genres, .tracks]
+    case search = "Search", albums = "Albums", artists = "Artists", genres = "Genres", tracks = "Tracks", playlists = "Playlists", settings = "Settings"
+    static let pages: [Section] = [.search, .albums, .artists, .genres, .tracks, .playlists]
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -38,6 +38,7 @@ enum Section: String, CaseIterable, Identifiable {
         case .artists: return "music.mic"
         case .genres: return "slider.vertical.3"
         case .tracks: return "waveform"
+        case .playlists: return "music.note.list"
         case .settings: return "gearshape"
         }
     }
@@ -66,6 +67,7 @@ struct RootView: View {
                             case .artists: ArtistsView(start: target)
                             case .genres: GenresView(start: target)
                             case .tracks: TracksView()
+                            case .playlists: PlaylistsView()
                             case .settings: SettingsView()
                             }
                         }

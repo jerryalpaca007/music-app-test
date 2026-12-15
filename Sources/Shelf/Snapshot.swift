@@ -79,6 +79,8 @@ enum Snapshot {
                     player.play(a.tracks, at: 1)
                 case "repeat": player.repeatMode = RepeatMode(rawValue: Int(n[0])) ?? .off
                 case "shuffle": player.toggleShuffle()
+                case "playlist":   // "playlist N": a playlist from every 7th song, N of them
+                    Playlists.shared.create("Road trip", with: Array(library.tracks.enumerated().filter { $0.offset % 7 == 0 }.map(\.element).prefix(Int(n.first ?? 6))))
                 case "next": player.next()
                 case "seek": player.seek(to: n[0] * player.duration)
                 case "order": print("order", player.queue.map { $0.title.prefix(10) }.joined(separator: " / "))

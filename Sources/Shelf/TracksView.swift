@@ -106,6 +106,7 @@ struct TrackListRow: View {
     let track: Track
     let playing: Bool
     let accent: Color
+    var playlist: String? = nil         // set when the row is inside a playlist
     @State private var over = false
     var body: some View {
         HStack(spacing: 16) {
@@ -116,11 +117,13 @@ struct TrackListRow: View {
                 Text(track.artist + " · " + track.album).font(.system(size: 10, design: .monospaced)).textCase(.uppercase).foregroundStyle(Color.white.opacity(0.45)).lineLimit(1)
             }
             Spacer()
+            RowActions(track: track, accent: accent, over: over)
             Text(track.timeString).font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.dim)
         }
         .frame(height: 64).background(over ? Color.white.opacity(0.05) : Color.clear)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1) }
         .contentShape(Rectangle()).onHover { over = $0 }
+        .contextMenu { TrackMenu(track: track, playlist: playlist) }
     }
 }
 
