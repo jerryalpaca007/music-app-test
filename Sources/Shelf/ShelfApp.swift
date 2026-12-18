@@ -19,6 +19,7 @@ struct ShelfApp: App {
                             .environmentObject(artwork).environmentObject(online).environmentObject(player.clock))
                     }
                     TouchBarLink.shared.start(player: player, art: artwork)
+                    player.restore(from: library.tracks)
                     Snapshot.runIfRequested(library: library, player: player)
                 }
         }
@@ -154,6 +155,7 @@ struct Sidebar: View {
 
 struct PlayerBar: View {
     @EnvironmentObject var player: Player
+    @Environment(\.accent) private var accent
     var open: () -> Void
     var body: some View {
         HStack(spacing: 20) {
@@ -165,10 +167,11 @@ struct PlayerBar: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(player.current?.title ?? "Nothing playing").font(.system(size: 13, weight: .bold)).lineLimit(1)
                         Text(player.current.map { $0.artist + " · " + $0.album } ?? "Pick an album").font(.system(size: 11)).foregroundStyle(Theme.dim).lineLimit(1)
-                    }.frame(width: 220, alignment: .leading)
+                    }.frame(width: 200, alignment: .leading)
                 }
                 .contentShape(Rectangle())
             }.buttonStyle(.plain)
+            PlayingActions(accent: accent)
             VStack(spacing: 4) {
                 HStack(spacing: 14) {
                     ModeButton(kind: .shuffle)

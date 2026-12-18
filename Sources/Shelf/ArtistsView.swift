@@ -76,6 +76,8 @@ struct ArtistsView: View {
     @State private var grab: Double?           // where the wheel was when a drag or swipe began
     @State private var detail = false
     @State private var rested: Int?            // the artist the side panel shows: the front one once the wheel slows
+    @AppStorage("artistsAsList") private var asList = false
+    @State private var picked: String?         // the artist opened from the list
 
     var body: some View {
         let artists = library.artists
@@ -88,6 +90,11 @@ struct ArtistsView: View {
                     let index = ((at % n) + n) % n
                     let a = artists[min(n - 1, rested ?? index)]
                     let accent = AccentStore.color(id: a.albums.first?.id ?? a.id, image: Artwork.shared.image(for: a.albums[0]))
+                    let shown = asList ? artists.first { $0.id == picked } ?? a : a
+                    if asList {
+                        ArtistList(artists: artists) { id in picked = id; withAnimation(.easeInOut(duration: 0.3)) { detail = true } }
+                            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                    } else {
                     RadialGradient(colors: [accent.opacity(0.25), .clear], center: UnitPoint(x: 0.28, y: 0.55), startRadius: 0, endRadius: 560)
                         .allowsHitTesting(false).animation(.easeInOut(duration: 0.8), value: a.id)
                     Text("Artists").eyebrow().padding(.leading, 28).padding(.top, 26)
@@ -108,16 +115,32 @@ struct ArtistsView: View {
                         arrow("arrow.right") { turn = turn.rounded() + 1 }.keyboardShortcut(.rightArrow, modifiers: [])
                         Text(String(format: "%03d / %03d", index + 1, n)).eyebrow()
                     }.offset(x: 28, y: geo.size.height - 62)
-                    if detail { ArtistDetail(artist: a, accent: accent,
-                                             show: { id in if let i = artists.firstIndex(where: { $0.id == id }) { turn = Double(i) } },
+                    }
+                    layoutPicker.padding(.top, 20).padding(.trailing, 28).frame(width: geo.size.width, alignment: .trailing)
+                    if detail { ArtistDetail(artist: shown, accent: AccentStore.color(id: shown.albums.first?.id ?? shown.id, image: Artwork.shared.image(for: shown.albums[0])),
+                                             show: { id in picked = id; if let i = artists.firstIndex(where: { $0.id == id }) { turn = Double(i) } },
                                              close: { withAnimation(.easeInOut(duration: 0.3)) { detail = false } }).transition(.opacity) }
                 }
             }
         }
         .clipped()
         .onAppear {
-            if case .artist(let id) = start, let i = library.artists.firstIndex(where: { $0.id == id }) { turn = Double(i); detail = true }
+            if case .artist(let id) = start, let i = library.artists.firstIndex(where: { $0.id == id }) { turn = Double(i); picked = id; detail = true }
         }
+    }
+
+    private var layoutPicker: some View {
+        HStack(spacing: 0) {
+            ForEach([false, true], id: \.self) { list in
+                Button { asList = list } label: {
+                    Image(systemName: list ? "list.bullet" : "circle.dashed").font(.system(size: 13, weight: .semibold))
+                        .frame(width: 36, height: 30)
+                        .foregroundStyle(asList == list ? Color.black : Color.white)
+                        .background(Rectangle().fill(asList == list ? Color.white : Color.clear))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).help(list ? "Show as a list" : "Show as a wheel")
+            }
+        }.overlay(Rectangle().stroke(Color.white.opacity(0.3)))
     }
 
     func arrow(_ name: String, _ f: @escaping () -> Void) -> some View {

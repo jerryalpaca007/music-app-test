@@ -170,6 +170,7 @@ private struct AlbumSongRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            TrackCardButton(track: track, lit: over)
             Button(action: like) {
                 Image(systemName: liked ? "heart.fill" : "heart").font(.system(size: 13)).foregroundStyle(liked ? accent : Theme.dim)
                     .frame(width: 36, height: 56).contentShape(Rectangle())

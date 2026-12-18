@@ -37,6 +37,23 @@ final class Listeners: ObservableObject {
 
     func reset() { known = [:]; asked = [] }
 
+    private var counting = false
+
+    /// Fills in everybody, one after another, so the artists can be put in order. Takes some minutes
+    /// the first time; artists opened meanwhile don't wait behind the rest.
+    func countAll(_ names: [String]) {
+        guard !counting, OnlineArt.shared.enabled else { return }
+        counting = true
+        Task {
+            for name in names where known[name] == nil && name != "Unknown Artist" && !asked.contains(name) {
+                guard OnlineArt.shared.enabled else { break }
+                asked.insert(name)
+                await fetch(name)
+            }
+            counting = false
+        }
+    }
+
     private func fetch(_ name: String) async {
         var page = known[name]?.page
         if page == nil {
@@ -65,7 +82,7 @@ final class Listeners: ObservableObject {
         return (spotify.flatMap(URL.init), ())
     }
 
-    private func musicBrainz(_ url: URL) async -> [String: Any]? {
+    func musicBrainz(_ url: URL) async -> [String: Any]? {
         for _ in 1...3 {        // it often says it is busy
             let slot = max(Date(), nextSlot)
             nextSlot = slot.addingTimeInterval(1.5)

@@ -61,6 +61,8 @@ struct NowPlayingView: View {
                     HStack(spacing: 8) {
                         Text(t.map { "\($0.artist) · \($0.album)" } ?? "").lineLimit(2)
                         if let t { Text(t.formatLabel).foregroundStyle(accent).fixedSize() }
+                        Spacer(minLength: 8)
+                        PlayingActions(accent: accent)
                     }
                     .font(.system(size: 11)).tracking(1.6).textCase(.uppercase).foregroundStyle(Color.white.opacity(0.65)).padding(.top, 8)
                     if let panel {
@@ -77,8 +79,8 @@ struct NowPlayingView: View {
                         ModeButton(kind: .shuffle)
                         Button { player.previous() } label: { Image(systemName: "backward.fill").font(.system(size: 18)).frame(width: 36, height: 40).contentShape(Rectangle()) }
                         Button { player.toggle() } label: {
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 18)).foregroundStyle(.black)
-                                .frame(width: 52, height: 52).background(Circle().fill(.white)).contentShape(Circle())
+                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 18, weight: .bold)).foregroundStyle(Color(white: 0.04))
+                                .frame(width: 52, height: 52).background(accent).contentShape(Rectangle())
                         }
                         Button { player.next() } label: { Image(systemName: "forward.fill").font(.system(size: 18)).frame(width: 36, height: 40).contentShape(Rectangle()) }
                         ModeButton(kind: .repeating)

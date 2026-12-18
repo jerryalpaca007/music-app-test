@@ -15,6 +15,7 @@ struct ArtistDetail: View {
     @State private var everySong = false
     @State private var everyAlbum = false
     @State private var opened: Album?
+    @Environment(\.isEnabled) private var enabled      // false while the full-screen player covers the page
 
     var body: some View {
         let _ = online.tick
@@ -32,6 +33,8 @@ struct ArtistDetail: View {
                         }
                         .padding(.horizontal, 32)
                         albums.padding(.horizontal, 32)
+                        ArtistAbout(artist: artist, accent: accent, width: geo.size.width - 72, playing: opened == nil && enabled, show: show)
+                            .padding(.horizontal, 32)
                         others
                     }
                     .padding(.bottom, 34)
@@ -39,7 +42,7 @@ struct ArtistDetail: View {
                 .id(artist.id)          // a new artist starts at the top
                 Button(action: close) {
                     Text("← Artists").eyebrow().foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 9)
-                        .background(Capsule().fill(Color.black.opacity(0.65))).contentShape(Capsule())
+                        .background(Color.black.opacity(0.65)).overlay(Rectangle().stroke(Color.white.opacity(0.3))).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).keyboardShortcut(.cancelAction).padding(.leading, 24).padding(.top, 20)
                 .disabled(opened != nil)        // esc closes the open album first
@@ -79,8 +82,8 @@ struct ArtistDetail: View {
                 Text("\(count(artist.albums.count, "album")) · \(count(songs.count, "song")) · \(minutes) min").eyebrow()
                 Text(online.bio(for: artist.name) ?? "").font(.system(size: 12)).foregroundStyle(.white.opacity(0.65)).lineLimit(3)
                 HStack(spacing: 12) {
-                    Button { player.play(songs, at: 0, shuffled: false) } label: { pill("play.fill", "Play", fill: accent) }
-                    Button { player.play(songs.shuffled(), at: 0) } label: { pill("shuffle", "Shuffle", fill: .white.opacity(0.14)) }
+                    Button { player.play(songs, at: 0, shuffled: false) } label: { pill("play.fill", "Play", filled: true) }
+                    Button { player.play(songs.shuffled(), at: 0) } label: { pill("shuffle", "Shuffle", filled: false) }
                 }
                 .buttonStyle(.plain).padding(.top, 6)
             }
@@ -98,8 +101,7 @@ struct ArtistDetail: View {
             }
             LazyVStack(spacing: 0) {
                 ForEach(Array(songs.prefix(everySong ? songs.count : 5).enumerated()), id: \.element.id) { i, t in
-                    SongRow(n: i + 1, track: t, playing: player.current?.id == t.id, accent: accent,
-                            liked: favorites.paths.contains(t.path), play: { player.play(songs, at: i) }, like: { favorites.toggle(t) })
+                    SongRow(n: i + 1, track: t, playing: player.current?.id == t.id, accent: accent, play: { player.play(songs, at: i) })
                 }
             }
         }
@@ -213,10 +215,14 @@ struct ArtistDetail: View {
                 .overlay(Rectangle().stroke(Color.white.opacity(0.3))).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
-    private func pill(_ icon: String, _ title: String, fill: Color) -> some View {
+    /// Square like the album page's: the accent for Play, a hairline outline for the rest.
+    private func pill(_ icon: String, _ title: String, filled: Bool) -> some View {
         HStack(spacing: 8) { Image(systemName: icon); Text(title) }
-            .font(.system(size: 11, weight: .bold)).tracking(1.6).textCase(.uppercase).foregroundStyle(.white)
-            .padding(.horizontal, 22).padding(.vertical, 11).background(Capsule().fill(fill)).contentShape(Capsule())
+            .font(.system(size: 11, weight: .bold)).tracking(1.6).textCase(.uppercase)
+            .foregroundStyle(filled ? Color(white: 0.04) : Color.white)
+            .padding(.horizontal, 18).frame(height: 36)
+            .background(filled ? accent : Color.black.opacity(0.35))
+            .overlay(Rectangle().stroke(filled ? accent : Color.white.opacity(0.3))).contentShape(Rectangle())
     }
     private func count(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
     private func mainGenre(_ a: Artist) -> String {
@@ -232,18 +238,9 @@ struct SongRow: View {
     let track: Track
     let playing: Bool
     let accent: Color
-    let liked: Bool
     var play: () -> Void
-    var like: () -> Void
     var body: some View {
-        HStack(spacing: 0) {
-            Button(action: play) { TrackListRow(n: n, track: track, playing: playing, accent: accent) }
-                .buttonStyle(.plain)
-            Button(action: like) {
-                Image(systemName: liked ? "heart.fill" : "heart").font(.system(size: 13)).foregroundStyle(liked ? accent : Theme.dim)
-                    .frame(width: 44, height: 64).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(liked ? "Remove from Liked" : "Add to Liked")
-                .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1) }
-        }
+        Button(action: play) { TrackListRow(n: n, track: track, playing: playing, accent: accent) }     // the row brings its own heart and plus
+            .buttonStyle(.plain)
     }
 }

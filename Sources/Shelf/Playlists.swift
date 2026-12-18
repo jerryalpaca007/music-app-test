@@ -129,6 +129,7 @@ struct RowActions: View {
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .opacity(over ? 1 : 0.4).help("Add to playlist")
+            TrackCardButton(track: track, lit: over)
         }
     }
 }

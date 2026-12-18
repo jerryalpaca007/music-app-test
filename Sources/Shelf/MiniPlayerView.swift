@@ -182,7 +182,7 @@ private struct TouchChip: ButtonStyle {
 }
 
 /// The record behind the cover. It turns once every six seconds, and keeps its place when stopped.
-private struct MiniDisc: View {
+struct MiniDisc: View {
     let track: Track
     let spinning: Bool
     @State private var turned = 0.0     // degrees covered before the current spin

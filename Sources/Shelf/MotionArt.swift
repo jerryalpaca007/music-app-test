@@ -59,7 +59,7 @@ final class MotionArt: ObservableObject {
 
     // MARK: looking it up
 
-    private enum Result { case saved, none, unreachable }
+    enum Result { case saved, none, unreachable }
 
     private nonisolated static let session: URLSession = {
         let c = URLSessionConfiguration.default
@@ -97,8 +97,23 @@ final class MotionArt: ObservableObject {
         return reached ? .none : .unreachable
     }
 
-    private nonisolated static func squareVideo(in html: String) -> URL? {
-        guard let start = html.range(of: "\"motionDetailSquare\""),
+    /// The wide video at the head of an artist's Apple Music page, for those who have one.
+    nonisolated static func artistVideo(_ artist: String, to file: URL) async -> Result {
+        var search = URLComponents(string: "https://itunes.apple.com/search")!
+        search.queryItems = [.init(name: "term", value: artist), .init(name: "entity", value: "musicArtist"), .init(name: "limit", value: "5")]
+        guard let url = search.url, let body = await text(url),
+              let json = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+              let results = json["results"] as? [[String: Any]] else { return .unreachable }
+        guard let address = results.first(where: { plain($0["artistName"] as? String ?? "") == plain(artist) })?["artistLinkUrl"] as? String,
+              let page = URL(string: address) else { return .none }
+        guard let html = await text(page) else { return .unreachable }
+        guard let master = squareVideo(in: html, called: "motionArtistWide16x9") ?? squareVideo(in: html, called: "motionArtistFullscreen16x9") else { return .none }
+        guard let video = await download(master, upTo: 1300) else { return .unreachable }
+        do { try video.write(to: file, options: .atomic); return .saved } catch { return .unreachable }
+    }
+
+    private nonisolated static func squareVideo(in html: String, called name: String = "motionDetailSquare") -> URL? {
+        guard let start = html.range(of: "\"" + name + "\":"),
               let key = html.range(of: "\"video\":\"", range: start.upperBound..<html.endIndex),
               let end = html.range(of: "\"", range: key.upperBound..<html.endIndex) else { return nil }
         let s = String(html[key.upperBound..<end.lowerBound])
@@ -106,7 +121,7 @@ final class MotionArt: ObservableObject {
     }
 
     /// Picks a medium-sized H.264 version from the playlist. Each version is a single MP4 file.
-    private nonisolated static func download(_ master: URL) async -> Data? {
+    private nonisolated static func download(_ master: URL, upTo width: Int = 800) async -> Data? {
         guard let list = await text(master) else { return nil }
         let lines = list.components(separatedBy: .newlines)
         var choices: [(width: Int, rate: Int, url: URL)] = []
@@ -116,7 +131,7 @@ final class MotionArt: ObservableObject {
             }
             if let u = URL(string: lines[i + 1], relativeTo: master) { choices.append((number("RESOLUTION=[0-9]+"), number("[:,]BANDWIDTH=[0-9]+"), u.absoluteURL)) }
         }
-        let fitting = choices.filter { $0.width <= 800 }
+        let fitting = choices.filter { $0.width <= width }
         guard let pick = (fitting.isEmpty ? choices : fitting).max(by: { ($0.width, $0.rate) < ($1.width, $1.rate) }),
               let media = await text(pick.url),
               let map = media.range(of: "#EXT-X-MAP:URI=\"[^\"]+\"", options: .regularExpression),

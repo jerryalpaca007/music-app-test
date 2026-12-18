@@ -16,7 +16,7 @@ enum RepeatMode: Int { case off, all, one }
 final class Player: ObservableObject {
     let clock = PlaybackClock()
     @Published var current: Track?
-    @Published var queue: [Track] = []
+    @Published var queue: [Track] = [] { didSet { saveQueue() } }
     @Published var index = 0
     @Published var isPlaying = false
     var position: Double { get { clock.position } set { clock.position = newValue } }
@@ -36,6 +36,8 @@ final class Player: ObservableObject {
     private var baseSample: Double = 0
     private var timer: Timer?
     private var originalRate: Double?
+    private var waiting = false         // the last run's song is shown, but its file isn't opened until it's wanted
+    private var saved = Date.distantPast
 
     init() {
         let d = UserDefaults.standard
@@ -52,6 +54,38 @@ final class Player: ObservableObject {
             Task { @MainActor in self?.configChanged() }
         }
         setupRemote()
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.remember() }
+        }
+    }
+
+    // MARK: picking up where it was left
+    private static var queueFile: URL { Library.supportDir.appendingPathComponent("queue.json") }
+    private func saveQueue() {
+        guard !Snapshot.testing, !queue.isEmpty else { return }
+        try? JSONEncoder().encode(queue.map(\.path)).write(to: Self.queueFile, options: .atomic)
+    }
+    /// Which song, and how far into it.
+    private func remember() {
+        guard let t = current else { return }
+        saved = Date()
+        save(t.path, "resumeTrack"); save(position, "resumePosition")
+    }
+    /// Brings back last time's song and queue, paused. Files that have gone are left out.
+    func restore(from tracks: [Track]) {
+        let d = UserDefaults.standard
+        guard current == nil, !Snapshot.testing || ProcessInfo.processInfo.environment["SHELF_RESUME"] != nil,
+              let path = d.string(forKey: "resumeTrack") else { return }
+        let by = Dictionary(tracks.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+        guard let t = by[path] else { return }
+        let listed = (try? Data(contentsOf: Self.queueFile)).flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
+        var q = listed.compactMap { by[$0] }
+        if !q.contains(t) { q = [t] }
+        queue = q; index = q.firstIndex(of: t) ?? 0; current = t
+        position = max(0, min(d.double(forKey: "resumePosition"), t.duration - 1))
+        deviceRate = currentDeviceRate()
+        waiting = true
+        updateNowPlaying()
     }
 
     var duration: Double { current?.duration ?? 0 }
@@ -76,7 +110,9 @@ final class Player: ObservableObject {
     }
 
     func toggle() {
-        guard current != nil else { return }
+        guard let t = current else { return }
+        if waiting { start(t, from: position); return }
+        defer { remember() }
         if isPlaying { node.pause(); isPlaying = false } else { try? ensureEngine(); node.play(); isPlaying = true }
         updateNowPlaying()
     }
@@ -103,7 +139,7 @@ final class Player: ObservableObject {
         start(t, from: max(0, min(s, t.duration - 0.5)), keepPlaying: isPlaying)
     }
     func stopAll() {
-        gen += 1; node.stop(); isPlaying = false; position = 0; current = nil; timer?.invalidate()
+        gen += 1; node.stop(); isPlaying = false; position = 0; remember(); waiting = false; current = nil; timer?.invalidate()
         if let o = originalRate { setDeviceRate(o) }
     }
 
@@ -119,7 +155,7 @@ final class Player: ObservableObject {
     // MARK: core
     private func start(_ t: Track, from seconds: Double, keepPlaying: Bool = true) {
         gen += 1; let g = gen
-        node.stop(); pending = nil
+        node.stop(); pending = nil; waiting = false
         guard let f = try? AVAudioFile(forReading: t.url) else {
             errorText = "Can't open \(t.title)"; if keepPlaying { next() }; return
         }
@@ -139,7 +175,7 @@ final class Player: ObservableObject {
         }
         scheduleNextIfCompatible(g)
         if keepPlaying { node.play(); isPlaying = true }
-        startTimer(); updateNowPlaying()
+        startTimer(); updateNowPlaying(); remember()
     }
 
     /// The queue position that follows this song when it ends by itself.
@@ -174,7 +210,7 @@ final class Player: ObservableObject {
             index = p.index; current = p.track; file = p.file
             startOffset = 0; baseSample = currentSample(); position = 0
             scheduleNextIfCompatible(g)
-            updateNowPlaying()
+            updateNowPlaying(); remember()
         } else if repeatMode == .one, queue.indices.contains(index) { start(queue[index], from: 0) }
         else { next() }
     }
@@ -199,6 +235,7 @@ final class Player: ObservableObject {
             Task { @MainActor in
                 guard let self, self.isPlaying, let t = self.node.lastRenderTime, let p = self.node.playerTime(forNodeTime: t), p.sampleRate > 0 else { return }
                 self.position = min(self.duration, self.startOffset + (Double(p.sampleTime) - self.baseSample) / p.sampleRate)
+                if Date().timeIntervalSince(self.saved) > 5 { self.remember() }     // in case it is force-quit
             }
         }
     }

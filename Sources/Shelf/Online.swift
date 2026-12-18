@@ -175,6 +175,7 @@ final class OnlineArt: ObservableObject {
             try? FileManager.default.removeItem(at: f)
         }
         Listeners.shared.reset()
+        ArtistDetails.shared.reset()
         AlbumNotes.shared.reset()
         tick += 1
     }

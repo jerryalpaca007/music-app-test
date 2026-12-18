@@ -82,18 +82,23 @@ struct Scrubber: View {
     var live = false                    // report while dragging, not only on release
     var onSeek: (Double) -> Void
     @State private var dragging: Double?
+    private let knob: CGFloat = 10      // the square handle
+
     var body: some View {
         GeometryReader { g in
-            let v = dragging ?? value
+            let v = min(1, max(0, dragging ?? value))
+            let run = max(1, g.size.width - knob)       // the handle stays inside the line's two ends
+            let at = { (x: CGFloat) -> Double in Double(min(1, max(0, (x - knob / 2) / run))) }
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.2))
-                Capsule().fill(tint ?? accent).frame(width: max(0, g.size.width * v))
+                Rectangle().fill(Color.white.opacity(0.2)).frame(height: height)
+                Rectangle().fill(tint ?? accent).frame(width: run * v + knob / 2, height: height)
+                Rectangle().fill(.white).frame(width: knob, height: knob).offset(x: run * v)
             }
-            .frame(height: height).frame(maxHeight: .infinity)
+            .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { let x = min(1, max(0, $0.location.x / g.size.width)); dragging = x; if live { onSeek(x) } }
-                .onEnded { let x = min(1, max(0, $0.location.x / g.size.width)); dragging = nil; onSeek(x) })
+                .onChanged { let x = at($0.location.x); dragging = x; if live { onSeek(x) } }
+                .onEnded { dragging = nil; onSeek(at($0.location.x)) })
         }
         .frame(height: 16)
     }
@@ -233,8 +238,10 @@ struct BarScroll<Content: View>: View {
 struct TrackpadSwipe: NSViewRepresentable {
     var active = true
     var stuck: () -> Bool = { false }      // pushed past the end of a row, with nowhere to go
-    var changed: (CGSize) -> Void
-    var ended: () -> Void
+    var changed: (CGSize) -> Void = { _ in }
+    var ended: () -> Void = {}
+    /// Set for paging: one call per sideways swipe (+1 forward, -1 back). The others above are then unused.
+    var flick: ((Int) -> Void)? = nil
 
     final class Catcher: NSView {
         var active = true
@@ -245,6 +252,19 @@ struct TrackpadSwipe: NSViewRepresentable {
         private var monitor: Any?
         private var total = CGSize.zero
         private var stop: DispatchWorkItem?
+        var flick: ((Int) -> Void)?
+        private var last = 0.0, flicked = false
+
+        /// Turns the moment the fingers have gone far enough sideways; a new touch can turn again at once.
+        private func page(_ dx: CGFloat, _ dy: CGFloat, began: Bool) {
+            let now = ProcessInfo.processInfo.systemUptime
+            if began || now - last > 0.25 { total = .zero; flicked = false }
+            last = now
+            total.width += dx; total.height += dy
+            guard !flicked, abs(total.width) > 30, abs(total.width) > abs(total.height) else { return }
+            flicked = true
+            flick?(total.width < 0 ? 1 : -1)
+        }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }      // clicks pass through
 
@@ -255,6 +275,13 @@ struct TrackpadSwipe: NSViewRepresentable {
             monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
                 guard let self, self.active, e.window === self.window,
                       self.bounds.contains(self.convert(e.locationInWindow, from: nil)) else { return e }
+                if self.flick != nil {
+                    guard e.momentumPhase.isEmpty else { return nil }      // the coasting after a swipe turns nothing
+                    let wheel = !e.hasPreciseScrollingDeltas
+                    self.page(wheel ? (e.scrollingDeltaX + e.scrollingDeltaY) * 40 : e.scrollingDeltaX,
+                              wheel ? 0 : e.scrollingDeltaY, began: e.phase.contains(.began))
+                    return nil
+                }
                 // a mouse wheel moves in notches and only one way, so it counts as sideways
                 if e.hasPreciseScrollingDeltas { self.feed(e.scrollingDeltaX, e.scrollingDeltaY, coasting: !e.momentumPhase.isEmpty) }
                 else { self.feed((e.scrollingDeltaX + e.scrollingDeltaY) * 40, 0) }
@@ -265,6 +292,7 @@ struct TrackpadSwipe: NSViewRepresentable {
         }
 
         func feed(_ dx: CGFloat, _ dy: CGFloat, coasting: Bool = false) {
+            if flick != nil { page(dx, dy, began: false); return }
             if coasting && spent { return }
             guard dx != 0 || dy != 0 else { return }
             spent = false
@@ -286,5 +314,5 @@ struct TrackpadSwipe: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> Catcher { let v = Catcher(); updateNSView(v, context: context); return v }
-    func updateNSView(_ v: Catcher, context: Context) { v.active = active; v.stuck = stuck; v.changed = changed; v.ended = ended }
+    func updateNSView(_ v: Catcher, context: Context) { v.active = active; v.stuck = stuck; v.changed = changed; v.ended = ended; v.flick = flick }
 }

@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Builds Shelf and wraps it in a signed .app bundle at ./build/Shelf.app
-set -e
+set -e -o pipefail     # a failed build stops here instead of signing the old one
 cd "${0:A:h}"
 swift build -c release --arch x86_64 2>&1 | grep -E "error:|Build complete" | sort -u
 APP=build/Shelf.app

@@ -89,6 +89,9 @@ enum Snapshot {
                 case "state":
                     print("state playing=\(player.isPlaying) track=\(player.current?.title ?? "-") artist=\(player.current?.artist ?? "-") pos=\(Int(player.position)) queue=\(player.queue.count) index=\(player.index)")
                 case "shot": shot(v, rest)
+                case "popover":   // an open popover is a window of its own
+                    if let c = NSApp.windows.first(where: { String(describing: type(of: $0)).contains("Popover") })?.contentView { shot(c, rest) }
+                    else { print("no popover") }
                 case "snap":   // the window as the system composites it, 3D transforms included
                     keepVisible = true
                     w.alphaValue = 1; w.setFrameOrigin(NSPoint(x: -5000, y: -5000))
@@ -143,7 +146,7 @@ enum Snapshot {
                     try? await Task.sleep(nanoseconds: UInt64(n[0] * 1_000_000_000))
                     print(String(format: "cpu %.0f%% of one core", (cpuSeconds() - before) / n[0] * 100))
                 case "faint":   // on screen but nearly invisible, so the window really renders while measuring
-                    NSApp.windows.filter { $0.canBecomeMain }.forEach { $0.setFrameOrigin(NSPoint(x: 0, y: 0)); $0.alphaValue = 0.02; $0.orderFrontRegardless() }
+                    NSApp.windows.filter { $0.canBecomeMain }.forEach { $0.setFrameOrigin(NSPoint(x: 0, y: 0)); $0.alphaValue = 0.02; $0.ignoresMouseEvents = false; $0.orderFrontRegardless() }
                     keepVisible = true
                 case "mini":
                     let host = NSHostingView(rootView: MiniPlayerView().environmentObject(library).environmentObject(player).environmentObject(Artwork.shared).environmentObject(OnlineArt.shared).environmentObject(player.clock))
